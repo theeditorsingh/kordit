@@ -41,3 +41,14 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
+
+# --- Added by Antigravity ---
+# Ignore duplicate PNG icons generated during builds or legacy assets
+public/*.png
+# Service worker generated at build time (will be recreated automatically)
+public/sw.js
+# IDE / tool specific settings that should not be version‑controlled
+.claude/
+# Cache folders that may appear in the project root or under other dirs
+cache/
+# End of added ignores
