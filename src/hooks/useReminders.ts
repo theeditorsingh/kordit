@@ -98,7 +98,7 @@ export function useReminders() {
           addFired(fireKey);
           new Notification(`📋 Reminder: ${card.title}`, {
             body: `Due: ${new Date(card.dueDate!).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} • ${card.boardTitle}`,
-            icon: '/icon-192.png',
+            icon: '/icon.png',
             tag: `kordit-${card.id}`,
           });
         }
@@ -113,7 +113,7 @@ export function useReminders() {
             addFired(overdueKey);
             new Notification(`⚠️ Overdue: ${card.title}`, {
               body: `Was due ${due.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} • ${card.boardTitle}`,
-              icon: '/icon-192.png',
+              icon: '/icon.png',
               tag: `kordit-overdue-${card.id}`,
             });
           }

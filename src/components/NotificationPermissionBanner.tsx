@@ -23,7 +23,7 @@ export default function NotificationPermissionBanner() {
     if (perm === 'granted') {
       new Notification('🔔 Kordit Reminders Enabled', {
         body: "You'll get notified when tasks are due.",
-        icon: '/icon-192.png',
+        icon: '/icon.png',
       });
     }
     setDismissed(true);

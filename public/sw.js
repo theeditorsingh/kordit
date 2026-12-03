@@ -1,4 +1,4 @@
-// Kordit service worker v4
+// Kordit service worker v5
 //
 // - Pages: network first. The last good copy of each page is kept, so boards
 //   you opened before still load offline; pages never opened show /offline.html.
@@ -9,12 +9,13 @@
 // - Saved pages and data hold account data, so they are deleted when the app
 //   lands on /login (sign-out or an expired session) or when asked to.
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 const STATIC_CACHE = `kordit-static-${VERSION}`;
 const PAGE_CACHE = `kordit-pages-${VERSION}`;
 const DATA_CACHE = `kordit-data-${VERSION}`;
 const OFFLINE_URL = '/offline.html';
-const PRECACHE = [OFFLINE_URL, '/manifest.json', '/icon-192.png'];
+// Every file listed here must exist: one missing file makes the whole install fail
+const PRECACHE = [OFFLINE_URL, '/manifest.json', '/Kordit_Logo.svg'];
 const MAX_PAGES = 40;
 
 self.addEventListener('install', (event) => {
