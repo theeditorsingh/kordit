@@ -1,15 +1,23 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import { Board, Card, ChecklistItem, Label, Priority } from '@/types';
 import { useBoardContext } from '@/context/BoardContext';
 
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import CommentSection from './CommentSection';
 import ColorField from './ColorField';
+import CardAttachments from './CardAttachments';
+import CardFields from './CardFields';
+import CardDependencies from './CardDependencies';
+import CardTimeTracking from './CardTimeTracking';
+import { requestOpenCard } from './CardOpener';
 import { useConfirm } from './ConfirmDialog';
+import { RECURRENCES } from '@/utils/recurrence';
+import type { Recurrence } from '@/types';
 import {
   X, Plus, Trash2, Check, Calendar, Tag, Users, AlignLeft, List,
-  Image as ImageIcon, Sparkles, Loader2, Bell, CheckCircle2, MoveRight, Copy
+  Image as ImageIcon, Sparkles, Loader2, Bell, CheckCircle2, MoveRight, Copy, Repeat, CalendarRange
 } from 'lucide-react';
 import { getInitials } from '@/utils/storage';
 import styles from './CardModal.module.css';
@@ -63,7 +71,8 @@ function joinDue(date: string, time: string): string {
 }
 
 export default function CardModal({ card, board, columnId, onClose }: Props) {
-  const { state: boardState, deleteCard: deleteCardFn, updateCard, updateBoard, notifyError } = useBoardContext();
+  const { state: boardState, deleteCard: deleteCardFn, updateCard, updateBoard, notifyError, syncNow } = useBoardContext();
+  const router = useRouter();
   const confirm = useConfirm();
   // Custom label colours saved on this board
   const savedColors = board.labelColors ?? [];
@@ -223,7 +232,9 @@ export default function CardModal({ card, board, columnId, onClose }: Props) {
       if (kind === 'move') {
         await moveCardAcrossBoardsAction(card.id, targetBoardId, targetColumnId);
         onClose();
-        if (targetBoard.id !== board.id && targetBoard.ownerUsername) window.location.assign(`/${targetBoard.ownerUsername}/${targetBoard.slug}`);
+        // Reload both boards' cards, then follow the card to its new board
+        await syncNow();
+        if (targetBoard.id !== board.id && targetBoard.ownerUsername) router.push(`/${targetBoard.ownerUsername}/${targetBoard.slug}`);
       } else {
         await copyCardAcrossBoardsAction(card.id, targetBoardId, targetColumnId);
         setTransferMessage(`Copied to ${targetBoard.title}`);
@@ -240,6 +251,15 @@ export default function CardModal({ card, board, columnId, onClose }: Props) {
     // No confirmation: the delete message that appears has an Undo button
     deleteCardFn(board.id, columnId, card.id);
     onClose();
+  }
+
+  /** Close this card (checking for unsaved edits) and open another one on the board */
+  async function openOtherCard(otherId: string) {
+    if (savingRef.current || transferBusy) return;
+    const dirty = JSON.stringify(data) !== JSON.stringify(originalRef.current);
+    if (dirty && !await confirm('Discard your unsaved card changes?', { title: 'Unsaved changes', confirmLabel: 'Discard changes', danger: true })) return;
+    onClose();
+    setTimeout(() => requestOpenCard(otherId), 0);
   }
 
   function toggleAssignee(memberId: string) {
@@ -502,6 +522,13 @@ export default function CardModal({ card, board, columnId, onClose }: Props) {
               />
             </div>
 
+            <CardAttachments
+              board={board}
+              cardId={card.id}
+              coverImage={data.coverImage ?? ''}
+              onSetCover={(url) => setData((d) => ({ ...d, coverImage: url, coverColor: url ? '' : d.coverColor }))}
+            />
+
             {/* Checklist */}
             <div className={styles.section}>
               <div className={styles.sectionLabel} style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
@@ -571,6 +598,8 @@ export default function CardModal({ card, board, columnId, onClose }: Props) {
                 )}
               </div>
             </div>
+
+            <CardDependencies board={board} cardId={card.id} onOpenCard={openOtherCard} />
 
             {/* Comments */}
             <div style={{ marginTop: 16 }}>
@@ -938,6 +967,61 @@ export default function CardModal({ card, board, columnId, onClose }: Props) {
                 </select>
               </div>
             )}
+
+            {/* Start date: with the due date, places the card on the Timeline */}
+            <div className={styles.section}>
+              <div className={styles.sectionLabel}><CalendarRange size={14} /> Start Date</div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  type="date"
+                  className="input"
+                  aria-label="Start date"
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={splitDue(data.startDate ?? null).date}
+                  onChange={(e) => setData((d) => ({ ...d, startDate: e.target.value ? joinDue(e.target.value, '') : null }))}
+                />
+                {data.startDate && (
+                  <button type="button" className="btn btn-ghost btn-sm" aria-label="Remove start date" title="Remove start date" onClick={() => setData((d) => ({ ...d, startDate: null }))} style={{ padding: 6 }}>
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              {data.startDate && data.dueDate && new Date(data.startDate) > new Date(data.dueDate) && (
+                <p style={{ margin: '4px 0 0', fontSize: 11, color: '#DE350B' }}>The start date is after the due date.</p>
+              )}
+            </div>
+
+            {/* Repeat: completing the card creates the next one */}
+            <div className={styles.section}>
+              <div className={styles.sectionLabel}><Repeat size={14} /> Repeat</div>
+              <select
+                className="input"
+                style={{ width: '100%', fontSize: 13 }}
+                aria-label="Repeat"
+                value={data.recurrence ?? ''}
+                onChange={(e) => setData((d) => ({ ...d, recurrence: e.target.value as Recurrence }))}
+              >
+                {RECURRENCES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
+              {data.recurrence && (
+                <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--text-muted)' }}>
+                  When you complete this card, the next one is created{data.dueDate ? ' with its dates moved forward' : ''}.
+                </p>
+              )}
+            </div>
+
+            <CardFields
+              board={board}
+              values={data.customFields ?? {}}
+              onChange={(customFields) => setData((d) => ({ ...d, customFields }))}
+            />
+
+            <CardTimeTracking
+              board={board}
+              cardId={card.id}
+              estimateMinutes={data.estimateMinutes ?? 0}
+              onEstimateChange={(estimateMinutes) => setData((d) => ({ ...d, estimateMinutes }))}
+            />
 
             <details className={styles.advancedSection}>
               <summary>Move or copy</summary>

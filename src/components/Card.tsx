@@ -1,9 +1,12 @@
 'use client';
-import { useState, useRef, useCallback, useEffect, type CSSProperties } from 'react';
+import { useState, useRef, useCallback, type CSSProperties } from 'react';
 import { Draggable } from '@hello-pangea/dnd';
 import { Board, Card } from '@/types';
 
-import { Calendar, Clock, CheckSquare, Edit2, Trash2, CheckCircle2, Circle, AlignLeft, ArrowRightLeft, ChevronRight } from 'lucide-react';
+import { Calendar, Clock, CheckSquare, Edit2, Trash2, CheckCircle2, Circle, AlignLeft, ArrowRightLeft, ChevronRight, Paperclip, Ban, Repeat, Timer } from 'lucide-react';
+import { openBlockerCount } from '@/utils/dependencies';
+import { formatMinutes } from '@/utils/time';
+import { recurrenceLabel } from '@/utils/recurrence';
 import { getInitials } from '@/utils/storage';
 import { getDueDateClass, formatCardDate } from '@/utils/dates';
 import dynamic from 'next/dynamic';
@@ -28,16 +31,8 @@ export default function CardItem({ card, index, board, columnId, dragDisabled, o
   const [showMoveList, setShowMoveList] = useState(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    const requested = new URLSearchParams(window.location.search).get('card');
-    if (requested === card.id) {
-      const timer = window.setTimeout(() => {
-        setOpen(true);
-        onModalOpenChange?.(true);
-      }, 0);
-      return () => window.clearTimeout(timer);
-    }
-  }, [card.id, onModalOpenChange]);
+  // Links to a card (?card=…) and "open this card" requests are handled once for the
+  // whole board page by CardOpener, so they work in every view and for completed cards.
 
   // Swipe-down to dismiss the long-press bottom sheet
   const cardSheetSwipe = useSwipeDown({ onDismiss: () => setShowBottomSheet(false) });
@@ -59,8 +54,13 @@ export default function CardItem({ card, index, board, columnId, dragDisabled, o
   const due = card.dueDate ? formatCardDate(card.dueDate) : null;
   const progressPercent = totalItems > 0 ? (doneItems / totalItems) * 100 : 0;
   const checklistDone = totalItems > 0 && doneItems === totalItems;
+  const attachments = card.attachmentCount ?? 0;
+  const blockers = card.completedAt ? 0 : openBlockerCount(board, card.id);
+  const timeSpent = card.timeSpentMinutes ?? 0;
+  const estimate = card.estimateMinutes ?? 0;
+  const hasExtras = attachments > 0 || !!card.recurrence || timeSpent > 0 || estimate > 0 || blockers > 0;
   // Nothing below the labels (no checklist, due date or description): avatars move up beside the labels
-  const avatarsUp = assignees.length > 0 && totalItems === 0 && !card.dueDate && !card.description;
+  const avatarsUp = assignees.length > 0 && totalItems === 0 && !card.dueDate && !card.description && !hasExtras;
 
   return (
     <>
@@ -172,18 +172,41 @@ export default function CardItem({ card, index, board, columnId, dragDisabled, o
             )}
 
             {/* Footer: due date + description on left, avatars on right */}
-            {(assignees.length > 0 || card.description || card.dueDate) && (
+            {(assignees.length > 0 || card.description || card.dueDate || hasExtras) && (
               <div className={styles.footer}>
                 <div className={styles.footerLeft}>
+                  {blockers > 0 && (
+                    <span className={styles.blockedTag} title={`Waiting on ${blockers} unfinished card${blockers === 1 ? '' : 's'}`}>
+                      <Ban size={11} /> Blocked{blockers > 1 ? ` by ${blockers}` : ''}
+                    </span>
+                  )}
                   {due && (
                     <span className={`${styles.due} ${getDueDateClass(card.dueDate)}`}>
                       <Calendar size={11}/> {due.date}
                       {due.time && <span className={styles.dueTime}><Clock size={11}/> {due.time}</span>}
                     </span>
                   )}
+                  {card.recurrence && (
+                    <span className={styles.descBadge} title={recurrenceLabel(card.recurrence)} aria-label={`Repeats: ${recurrenceLabel(card.recurrence)}`}>
+                      <Repeat size={11} />
+                    </span>
+                  )}
                   {card.description && (
                     <span className={styles.descBadge} title="This card has a description">
                       <AlignLeft size={11} />
+                    </span>
+                  )}
+                  {attachments > 0 && (
+                    <span className={styles.metaBadge} title={`${attachments} attachment${attachments === 1 ? '' : 's'}`}>
+                      <Paperclip size={11} /> {attachments}
+                    </span>
+                  )}
+                  {(timeSpent > 0 || estimate > 0) && (
+                    <span
+                      className={`${styles.metaBadge} ${estimate > 0 && timeSpent > estimate ? styles.metaOver : ''}`}
+                      title={estimate > 0 ? `${formatMinutes(timeSpent)} logged of ${formatMinutes(estimate)} estimated` : `${formatMinutes(timeSpent)} logged`}
+                    >
+                      <Timer size={11} /> {formatMinutes(timeSpent)}{estimate > 0 ? `/${formatMinutes(estimate)}` : ''}
                     </span>
                   )}
                 </div>

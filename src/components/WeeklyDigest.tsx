@@ -25,8 +25,8 @@ export default function WeeklyDigest({ boardId, boardTitle, onClose }: Props) {
       const data = await res.json();
       if (data.error) throw new Error(data.error);
       setDigest(data.digest);
-    } catch (e: any) {
-      setError(e.message || 'Failed to generate digest');
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : 'Failed to generate digest');
     } finally {
       setLoading(false);
     }
@@ -82,7 +82,7 @@ export default function WeeklyDigest({ boardId, boardTitle, onClose }: Props) {
             <div className={styles.cta}>
               <div className={styles.ctaIcon}>🤖</div>
               <p className={styles.ctaText}>
-                Generate a smart summary of this week's board activity, including key milestones, team contributions, and suggested next steps.
+                Generate a smart summary of this week’s board activity, including key milestones, team contributions, and suggested next steps.
               </p>
               <button className="btn btn-primary" onClick={generate} id="digest-generate-btn">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">

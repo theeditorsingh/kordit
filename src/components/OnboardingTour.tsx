@@ -77,9 +77,13 @@ export default function OnboardingTour() {
 
   useEffect(() => {
     if (active) {
-      updateTarget();
+      // Measure after the browser has laid out the step's target
+      const frame = requestAnimationFrame(updateTarget);
       window.addEventListener('resize', updateTarget);
-      return () => window.removeEventListener('resize', updateTarget);
+      return () => {
+        cancelAnimationFrame(frame);
+        window.removeEventListener('resize', updateTarget);
+      };
     }
   }, [active, updateTarget]);
 

@@ -1,7 +1,7 @@
 'use client';
 import { useBoardContext } from '@/context/BoardContext';
 import { useConfirm } from './ConfirmDialog';
-import { X, Trash2, ArrowRight, Copy, ChevronDown } from 'lucide-react';
+import { X, Trash2, ChevronDown } from 'lucide-react';
 import styles from './BulkActionBar.module.css';
 
 export default function BulkActionBar() {

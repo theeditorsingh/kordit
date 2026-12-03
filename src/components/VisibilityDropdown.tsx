@@ -1,12 +1,12 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
 import { useBoardContext } from '@/context/BoardContext';
-import { Lock, Users, Building, Globe, X, Check, ChevronDown } from 'lucide-react';
+import { Lock, Users, Building, Globe, X, Check } from 'lucide-react';
 import { Visibility } from '@/types';
 import styles from './VisibilityDropdown.module.css';
 
 export default function VisibilityDropdown() {
-  const { state, activeBoard, dispatch } = useBoardContext();
+  const { activeBoard, dispatch } = useBoardContext();
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 

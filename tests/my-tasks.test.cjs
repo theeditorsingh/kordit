@@ -8,9 +8,9 @@ function load(file) {
   const out = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const module = { exports: {} };
-  new Function('module', 'exports', 'require', out)(module, module.exports, require);
-  return module.exports;
+  const mod = { exports: {} };
+  new Function('module', 'exports', 'require', out)(mod, mod.exports, require);
+  return mod.exports;
 }
 
 const myTasks = load('src/utils/myTasks.ts');

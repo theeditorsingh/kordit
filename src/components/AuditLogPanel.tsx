@@ -1,12 +1,13 @@
 'use client';
 import { useState, useEffect } from 'react';
+import type { ActivityDetails } from '@/types';
 import styles from './AuditLogPanel.module.css';
 
 interface AuditEntry {
   id: string;
   action: string;
   target: string;
-  details: Record<string, any>;
+  details: ActivityDetails;
   createdAt: string;
   actor: { name: string | null; username: string | null; image: string | null };
 }
@@ -136,7 +137,7 @@ export default function AuditLogPanel({ boardId, onClose }: Props) {
                     {meta.icon} {meta.label}
                   </span>
                   {log.details?.cardTitle && (
-                    <span className={styles.entryDetail}>"{log.details.cardTitle}"</span>
+                    <span className={styles.entryDetail}>“{log.details.cardTitle}”</span>
                   )}
                 </div>
                 <span className={styles.entryTime}>{timeAgo(log.createdAt)}</span>

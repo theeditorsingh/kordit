@@ -4,34 +4,54 @@ import AppShell from '@/components/AppShell';
 import { SkeletonBoard, SkeletonListView } from '@/components/Skeleton';
 import EmptyState from '@/components/EmptyState';
 import { doneProgress } from '@/components/TopProgressBar';
-import { useState, useEffect, use, Suspense, lazy } from 'react';
+import { useState, useEffect, use, Suspense, lazy, useSyncExternalStore } from 'react';
 import { Card, ViewMode } from '@/types';
 import { useSession } from 'next-auth/react';
 import { CardFilters, NO_FILTERS, cardMatchesFilters, cardMatchesSearch, hasActiveFilters } from '@/utils/search';
 import { getDoneCardIds } from '@/utils/columns';
+import CardOpener from '@/components/CardOpener';
 
 const Board = lazy(() => import('@/components/Board'));
 const TableView = lazy(() => import('@/components/TableView'));
 const CalendarView = lazy(() => import('@/components/CalendarView'));
+const TimelineView = lazy(() => import('@/components/TimelineView'));
 const OnboardingTour = lazy(() => import('@/components/OnboardingTour'));
+
+const noopSubscribe = () => () => {};
+
+/** The view in the address bar (?view=table), so a reload or shared link keeps it */
+function viewFromUrl(): ViewMode {
+  const v = new URLSearchParams(window.location.search).get('view');
+  return v === 'table' || v === 'calendar' || v === 'timeline' ? v : 'board';
+}
 
 export default function BoardPage({ params }: { params: Promise<{ username: string, boardSlug: string }> }) {
   const { state, activeBoard, setActiveBoardId } = useBoardContext();
-  const [view, setViewState] = useState<ViewMode>('board');
+  // null until the user picks a view; until then the address bar decides
+  const [chosenView, setViewState] = useState<ViewMode | null>(null);
+  const urlView = useSyncExternalStore(noopSubscribe, viewFromUrl, () => 'board' as ViewMode);
+  const view = chosenView ?? urlView;
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<CardFilters>(NO_FILTERS);
   const { data: session } = useSession();
-  const [mounted, setMounted] = useState(false);
+  // Browser-only parts (localStorage, window) render after hydration
+  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
 
   // Unwrap params for Next.js 15+
   const unwrappedParams = use(params);
 
   useEffect(() => {
-    setMounted(true);
     doneProgress();
-    // Restore the view from the address bar (?view=table) so a reload or shared link keeps it
-    const fromUrl = new URLSearchParams(window.location.search).get('view');
-    if (fromUrl === 'table' || fromUrl === 'calendar') setViewState(fromUrl);
+  }, []);
+
+  // The command palette can switch the view
+  useEffect(() => {
+    const onSetView = (e: Event) => {
+      const next = (e as CustomEvent<{ view?: ViewMode }>).detail?.view;
+      if (next === 'board' || next === 'table' || next === 'calendar' || next === 'timeline') setView(next);
+    };
+    window.addEventListener('kordit:set-view', onSetView);
+    return () => window.removeEventListener('kordit:set-view', onSetView);
   }, []);
 
   function setView(next: ViewMode) {
@@ -99,6 +119,10 @@ export default function BoardPage({ params }: { params: Promise<{ username: stri
             <Suspense fallback={<SkeletonListView />}>
               <TableView board={activeBoard} search={search} cardFilter={cardFilter} />
             </Suspense>
+          ) : view === 'timeline' ? (
+            <Suspense fallback={<SkeletonListView />}>
+              <TimelineView board={activeBoard} search={search} cardFilter={cardFilter} />
+            </Suspense>
           ) : (
             <Suspense fallback={<SkeletonBoard />}>
               <CalendarView board={activeBoard} search={search} cardFilter={cardFilter} />
@@ -109,6 +133,7 @@ export default function BoardPage({ params }: { params: Promise<{ username: stri
       <Suspense fallback={null}>
         <OnboardingTour />
       </Suspense>
+      {activeBoard && boardFromSlug?.id === activeBoard.id && <CardOpener key={activeBoard.id} board={activeBoard} />}
     </AppShell>
   );
 }

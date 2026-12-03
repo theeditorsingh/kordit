@@ -28,8 +28,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
   }
 
+  type AuditRow = {
+    id: string; action: string; target: string; details: unknown; createdAt: Date;
+    ipAddress: string | null; actorId: string;
+    actor: { name: string | null; username: string | null; image: string | null };
+  };
   const [logsRaw, totalRes] = await Promise.all([
-    prisma.$queryRaw<any[]>`
+    prisma.$queryRaw<AuditRow[]>`
       SELECT 
         a.id, a.action, a.target, a.details, a."createdAt", a."ipAddress", a."actorId",
         json_build_object('name', u.name, 'username', u.username, 'image', u.image) as actor
@@ -39,7 +44,7 @@ export async function GET(req: NextRequest) {
       ORDER BY a."createdAt" DESC
       LIMIT ${limit} OFFSET ${skip}
     `,
-    prisma.$queryRaw<any[]>`
+    prisma.$queryRaw<{ count: number }[]>`
       SELECT COUNT(*)::int as count
       FROM "AuditLog" a
       WHERE a.target = ${boardId} OR a.details->>'boardId' = ${boardId}

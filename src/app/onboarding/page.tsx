@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Image from 'next/image';
 import { useSession } from 'next-auth/react';
 import { Eye, EyeOff } from 'lucide-react';
 import styles from '../login/page.module.css';
@@ -74,8 +75,8 @@ export default function OnboardingPage() {
       
       router.push('/');
       router.refresh();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
       setIsSubmitting(false);
     }
@@ -86,8 +87,8 @@ export default function OnboardingPage() {
       <div className={styles.card}>
         <div className={styles.header}>
           <div className={styles.logo}>
-            <img src="/Kordit_Logo.svg" alt="Kordit" width={36} height={36} className={styles.logoLight} />
-            <img src="/Kordit_White_Tile_Dark_Mode.svg" alt="Kordit" width={36} height={36} className={styles.logoDark} />
+            <Image src="/Kordit_Logo.svg" alt="Kordit" width={36} height={36} className={styles.logoLight} />
+            <Image src="/Kordit_White_Tile_Dark_Mode.svg" alt="Kordit" width={36} height={36} className={styles.logoDark} />
           </div>
           <h1>Complete Your Profile</h1>
           <p>

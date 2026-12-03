@@ -99,14 +99,6 @@ export default function TopProgressBar() {
     return () => clearTimeout(t);
   }, [pathname, done]);
 
-  // Auto-complete on page load
-  useEffect(() => {
-    if (visible) {
-      done();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   if (!visible && progress === 0) return null;
 
   return (

@@ -8,6 +8,8 @@ import { Plus, CheckSquare2 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 const CardModal = dynamic(() => import('./CardModal'), { ssr: false });
 import styles from './TableView.module.css';
+import { formatFieldValue } from './CardFields';
+import { formatMinutes } from '@/utils/time';
 
 interface Props {
   board: Board;
@@ -48,6 +50,9 @@ const PRIORITY_COLORS: Record<string, string> = {
 
 export default function TableView({ board, search, cardFilter }: Props) {
   const { createCard } = useBoardContext();
+  const fields = board.customFields ?? [];
+  const showTime = Object.values(board.cards).some((c) => (c.timeSpentMinutes ?? 0) > 0 || (c.estimateMinutes ?? 0) > 0);
+  const extraCols = fields.length + (showTime ? 1 : 0);
   const [selectedCard, setSelectedCard] = useState<{ card: Card; colId: string } | null>(null);
   const [addingToCol, setAddingToCol] = useState<string | null>(null);
   const [newCardTitle, setNewCardTitle] = useState('');
@@ -98,7 +103,7 @@ export default function TableView({ board, search, cardFilter }: Props) {
         {rows.map(({card, colId, colTitle}) => <article key={card.id} className={styles.mobileRow}>
           <button className={styles.mobileTitle} onClick={() => setSelectedCard({card, colId})}>{card.title}</button>
           <div className={styles.mobileMeta}><span>{colTitle}</span><span>{card.dueDate ? formatDate(card.dueDate) : 'No due date'}</span></div>
-          <details><summary>Details</summary><p>Priority: {card.priority}</p><p>Labels: {card.labels.map(label => label.name).join(', ') || 'None'}</p><p>Assignees: {board.members.filter(member => card.assigneeIds.includes(member.id)).map(member => member.name).join(', ') || 'Unassigned'}</p><p>Checklist: {card.checklist.filter(item => item.done).length}/{card.checklist.length}</p></details>
+          <details><summary>Details</summary><p>Priority: {card.priority}</p><p>Labels: {card.labels.map(label => label.name).join(', ') || 'None'}</p><p>Assignees: {board.members.filter(member => card.assigneeIds.includes(member.id)).map(member => member.name).join(', ') || 'Unassigned'}</p><p>Checklist: {card.checklist.filter(item => item.done).length}/{card.checklist.length}</p>{fields.map((f) => <p key={f.id}>{f.name}: {formatFieldValue(f, card.customFields?.[f.id]) || '—'}</p>)}{showTime && <p>Time: {formatMinutes(card.timeSpentMinutes ?? 0)}{card.estimateMinutes ? ` of ${formatMinutes(card.estimateMinutes)}` : ''}</p>}</details>
         </article>)}
       </div>
       <div className={styles.tableContainer}>
@@ -113,12 +118,16 @@ export default function TableView({ board, search, cardFilter }: Props) {
               <th className={`${styles.th} ${styles.colChecklist}`}>
                 <CheckSquare2 size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
               </th>
+              {fields.map((f) => (
+                <th key={f.id} className={styles.th} title={f.name}>{f.name}</th>
+              ))}
+              {showTime && <th className={styles.th}>Time</th>}
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={6} className={styles.emptyCell}>
+                <td colSpan={6 + extraCols} className={styles.emptyCell}>
                   {search ? `No cards match "${search}"` : cardFilter ? 'No cards match these filters.' : 'No cards on this board yet.'}
                 </td>
               </tr>
@@ -226,6 +235,26 @@ export default function TableView({ board, search, cardFilter }: Props) {
                         <span className={styles.dash}>·</span>
                       )}
                     </td>
+
+                    {/* Custom fields */}
+                    {fields.map((f) => {
+                      const shown = formatFieldValue(f, card.customFields?.[f.id]);
+                      const option = f.type === 'select' ? f.options.find((o) => o.id === card.customFields?.[f.id]) : undefined;
+                      return (
+                        <td key={f.id} className={styles.td}>
+                          {option ? (
+                            <span className={styles.labelChip} style={{ background: option.color }}>{option.label}</span>
+                          ) : shown ? shown : <span className={styles.dash}>·</span>}
+                        </td>
+                      );
+                    })}
+                    {showTime && (
+                      <td className={styles.td} style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                        {(card.timeSpentMinutes ?? 0) > 0 || (card.estimateMinutes ?? 0) > 0
+                          ? <>{formatMinutes(card.timeSpentMinutes ?? 0)}{card.estimateMinutes ? <span className={styles.dash}> / {formatMinutes(card.estimateMinutes)}</span> : null}</>
+                          : <span className={styles.dash}>·</span>}
+                      </td>
+                    )}
                   </tr>
                 );
               })

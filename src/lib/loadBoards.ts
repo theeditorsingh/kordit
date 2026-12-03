@@ -30,9 +30,11 @@ export async function loadBoardsForUser(userId: string) {
       ownerId: true,
       workspaceId: true,
       columns: { orderBy: { order: 'asc' } },
-      cards: { orderBy: { order: 'asc' } },
+      cards: { orderBy: { order: 'asc' }, include: { _count: { select: { attachments: true } } } },
       members: memberInclude,
       owner: { select: { username: true } },
+      customFields: { orderBy: { order: 'asc' }, select: { id: true, name: true, type: true, options: true } },
+      cardRelations: { select: { id: true, type: true, fromCardId: true, toCardId: true } },
     },
     orderBy: { createdAt: 'asc' },
   });
@@ -40,6 +42,11 @@ export async function loadBoardsForUser(userId: string) {
   return boards.map((board) => ({
     ...board,
     isFavorite: board.members.some((m) => m.userId === userId && m.isFavorite),
-    members: board.members.map(({ isFavorite: _isFavorite, ...member }) => member),
+    // A star is personal: don't send other members' stars to the browser
+    members: board.members.map((m) => {
+      const member: Partial<typeof m> = { ...m };
+      delete member.isFavorite;
+      return member as Omit<typeof m, 'isFavorite'>;
+    }),
   }));
 }

@@ -1,12 +1,23 @@
 'use client';
 import { useState, useRef, useEffect, useCallback } from 'react';
+import Image from 'next/image';
 import { signOut } from 'next-auth/react';
 import { useBoardContext } from '@/context/BoardContext';
 import { useTheme } from '@/context/ThemeContext';
 import {
   Sun, Moon, Search, LayoutGrid, Table2, Calendar, X, Share2, User, LogOut,
-  Zap, Palette, Copy, Sparkles, Undo2, Redo2, Menu, Settings, ListFilter, ChevronDown, BarChart3, Users, Check, MoreHorizontal
+  Zap, Palette, Copy, Sparkles, Undo2, Redo2, Menu, Settings, ListFilter, ChevronDown, BarChart3, Users, Check, MoreHorizontal,
+  GanttChart, TextSearch, Upload, KeyRound, FileJson, FileSpreadsheet, MonitorDown
 } from 'lucide-react';
+import { useInstallPrompt } from '@/utils/installPrompt';
+
+/** Signs out and drops the pages the service worker saved for offline use (they hold account data) */
+function signOutAndClear() {
+  navigator.serviceWorker?.controller?.postMessage('CLEAR_USER_DATA');
+  signOut({ callbackUrl: '/login' });
+}
+import { openAppDialog } from './AppDialogs';
+import { downloadBoardCsv, downloadBoardJson } from '@/utils/download';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 
@@ -67,6 +78,7 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
     return () => document.removeEventListener('pointerdown', onDown, true);
   }, [searchOpen, search]);
   const [showShareModal, setShowShareModal] = useState(false);
+  const { canInstall, install } = useInstallPrompt();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showAutomations, setShowAutomations] = useState(false);
   const [showBgPicker, setShowBgPicker] = useState(false);
@@ -77,8 +89,13 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
   const [showDigest, setShowDigest] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [showMobileSearch, setShowMobileSearch] = useState(false);
-  const [showProfile, setShowProfile] = useState(false);
-  const [profileTab, setProfileTab] = useState<'profile'|'preferences'|'security'|'danger'>('profile');
+  // Back from a password-reset magic link: open Profile on the Security tab right away.
+  // (TopNav renders only in the browser, after AppShell has mounted, so window is available.)
+  const [resetReturn] = useState(() =>
+    new URLSearchParams(window.location.search).get('reset') === 'true' ||
+    localStorage.getItem('kordit_password_reset') === 'true');
+  const [showProfile, setShowProfile] = useState(resetReturn);
+  const [profileTab, setProfileTab] = useState<'profile'|'preferences'|'security'|'danger'>(resetReturn ? 'security' : 'profile');
   const [showAnalytics, setShowAnalytics] = useState(false);
   const [showTeam, setShowTeam] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -86,27 +103,16 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
   // Swipe-down to dismiss the More sheet
   const moreSheetSwipe = useSwipeDown({ onDismiss: () => setShowMore(false) });
 
-  // Auto-open profile on password reset return (user clicked magic link in email)
+  // Clear the password-reset signals so they don't re-open Profile later.
+  // The server decides whether the current password may be skipped
+  // (only right after a magic-link sign-in). Nothing else is cleared here.
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get('reset') === 'true';
-    const fromStorage = localStorage.getItem('kordit_password_reset') === 'true';
-    
-    if (fromUrl || fromStorage) {
-      // Clean up both signals so they don't re-trigger
-      if (fromUrl) {
-        window.history.replaceState({}, '', window.location.pathname);
-      }
-      localStorage.removeItem('kordit_password_reset');
-      
-      // Open the Security tab right away
-      setProfileTab('security');
-      setShowProfile(true);
-      
-      // The server decides whether the current password may be skipped
-      // (only right after a magic-link sign-in). Nothing is cleared here.
+    if (!resetReturn) return;
+    if (new URLSearchParams(window.location.search).get('reset') === 'true') {
+      window.history.replaceState({}, '', window.location.pathname);
     }
-  }, []);
+    localStorage.removeItem('kordit_password_reset');
+  }, [resetReturn]);
 
   // Undo/Redo keyboard shortcuts (inlined from useUndoRedo)
   const handleUndoRedoKey = useCallback(
@@ -118,10 +124,7 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
         else setSearchOpen(true); // the input focuses itself when it appears
         return true;
       };
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        if (openSearch()) e.preventDefault();
-        return;
-      }
+      // Ctrl+K belongs to the command palette (search everything); "/" filters this board
       // Leave Ctrl+Z alone while typing so the browser's own text undo works
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
@@ -224,14 +227,14 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
         </button>
 
         <div className={styles.logo}>
-          <img
+          <Image
             src="/Kordit_Logo.svg"
             alt="Kordit"
             width={26}
             height={26}
             className={styles.logoLight}
           />
-          <img
+          <Image
             src="/Kordit_White_Tile_Dark_Mode.svg"
             alt="Kordit"
             width={26}
@@ -288,6 +291,14 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
             >
               <Calendar size={15} /> <span className={styles.tabLabel}>Calendar</span>
             </button>
+            <button
+              className={`${styles.viewTab} ${view === 'timeline' ? styles.active : ''}`}
+              onClick={() => setView('timeline')}
+              title="Timeline View"
+              aria-label="Timeline View" aria-pressed={view === 'timeline'}
+            >
+              <GanttChart size={15} /> <span className={styles.tabLabel}>Timeline</span>
+            </button>
           </div>
         )}
       </div>
@@ -303,9 +314,9 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
                   <input
                     ref={desktopSearchRef}
                     className={styles.searchInput}
-                    placeholder="Search cards..."
-                    aria-label="Search cards"
-                    aria-keyshortcuts="/ Control+K Meta+K"
+                    placeholder="Filter this board..."
+                    aria-label="Filter cards on this board"
+                    aria-keyshortcuts="/"
                     value={search}
                     autoFocus
                     onChange={(e) => setSearch(e.target.value)}
@@ -318,8 +329,11 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
                 </div>
               ) : (
                 <>
-                  <button className={styles.toolIcon} onClick={() => setSearchOpen(true)} title={`Search cards (${isMac ? '⌘K' : 'Ctrl K'})`} aria-label="Search cards">
+                  <button className={styles.toolIcon} onClick={() => window.dispatchEvent(new Event('kordit:open-palette'))} title={`Search everything (${isMac ? '⌘K' : 'Ctrl K'})`} aria-label="Search everything" aria-keyshortcuts="Control+K Meta+K">
                     <Search size={18} />
+                  </button>
+                  <button className={styles.toolIcon} onClick={() => setSearchOpen(true)} title="Filter this board (/)" aria-label="Filter cards on this board" aria-keyshortcuts="/">
+                    <TextSearch size={18} />
                   </button>
                   {filters && setFilters && (
                     <button
@@ -403,6 +417,12 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
                       if (await confirm('A copy of this board will be created with the same columns and no cards.', { title: 'Save as template', confirmLabel: 'Create copy', danger: false })) saveBoardAsTemplate(activeBoard.id);
                     }}
                   />
+                  <HeaderMenuDivider />
+                  <HeaderMenuLabel>Data</HeaderMenuLabel>
+                  <HeaderMenuItem icon={<FileJson size={16} />} label="Export as JSON" onSelect={() => { setShowDesktopMore(false); downloadBoardJson(activeBoard); }} />
+                  <HeaderMenuItem icon={<FileSpreadsheet size={16} />} label="Export as CSV" onSelect={() => { setShowDesktopMore(false); downloadBoardCsv(activeBoard); }} />
+                  <HeaderMenuItem icon={<Upload size={16} />} label="Import a board…" onSelect={() => { setShowDesktopMore(false); openAppDialog('import'); }} />
+                  <HeaderMenuItem icon={<KeyRound size={16} />} label="API & webhooks" onSelect={() => { setShowDesktopMore(false); openAppDialog('developer'); }} />
                 </HeaderMenu>
               )}
             </div>
@@ -440,8 +460,9 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
                 options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]}
                 onChange={() => toggleTheme()}
               />
+              {canInstall && <HeaderMenuItem icon={<MonitorDown size={16} />} label="Install app" onSelect={() => { setShowUserMenu(false); install(); }} />}
               <HeaderMenuDivider />
-              <HeaderMenuItem icon={<LogOut size={16} />} label="Sign out" danger onSelect={() => signOut({ callbackUrl: '/login' })} />
+              <HeaderMenuItem icon={<LogOut size={16} />} label="Sign out" danger onSelect={signOutAndClear} />
             </HeaderMenu>
           )}
         </div>
@@ -494,7 +515,7 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
             >
               <div style={{ width: 32, height: 4, background: 'var(--m3-outline-variant, var(--border-subtle))', borderRadius: 9999, margin: '12px auto 16px', opacity: 0.6 }} />
               <div style={{ padding: '0 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {[
+                {([
                   ...(activeBoard ? [
                   { icon: <Undo2 size={20} />, label: 'Undo', action: () => { setShowMore(false); undo(); }, disabled: !canUndo },
                   { icon: <Redo2 size={20} />, label: 'Redo', action: () => { setShowMore(false); redo(); }, disabled: !canRedo },
@@ -504,24 +525,30 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
                   { icon: <Copy size={20} />, label: 'Save as Template', action: async () => { setShowMore(false); if (activeBoard && await confirm('A copy of this board will be created with the same columns and no cards.', { title: 'Save as template', confirmLabel: 'Create copy', danger: false })) saveBoardAsTemplate(activeBoard.id); } },
                   { icon: <Sparkles size={20} />, label: 'AI Weekly Digest', action: () => { setShowMore(false); setShowDigest(true); } },
                   { icon: <Share2 size={20} />, label: 'Share Board', action: () => { setShowMore(false); setShowShareModal(true); } },
+                  { icon: <FileJson size={20} />, label: 'Export as JSON', action: () => { setShowMore(false); downloadBoardJson(activeBoard); } },
+                  { icon: <FileSpreadsheet size={20} />, label: 'Export as CSV', action: () => { setShowMore(false); downloadBoardCsv(activeBoard); } },
                   ] : []),
+                  { icon: <Search size={20} />, label: 'Search everything', action: () => { setShowMore(false); window.dispatchEvent(new Event('kordit:open-palette')); } },
+                  { icon: <Upload size={20} />, label: 'Import a board', action: () => { setShowMore(false); openAppDialog('import'); } },
+                  { icon: <KeyRound size={20} />, label: 'API & webhooks', action: () => { setShowMore(false); openAppDialog('developer'); } },
                   { icon: theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />, label: theme === 'dark' ? 'Use Light Theme' : 'Use Dark Theme', action: () => { setShowMore(false); toggleTheme(); } },
                   { icon: <Settings size={20} />, label: 'Profile & Settings', action: () => { setShowMore(false); setShowProfile(true); } },
                   { icon: <BarChart3 size={20} />, label: 'Analytics', action: () => { setShowMore(false); setShowAnalytics(true); } },
                   { icon: <Users size={20} />, label: 'Team workspace', action: () => { setShowMore(false); setShowTeam(true); } },
-                  { icon: <LogOut size={20} />, label: 'Sign Out', action: () => { setShowMore(false); signOut({ callbackUrl: '/login' }); } },
-                ].map((item, i) => (
+                  ...(canInstall ? [{ icon: <MonitorDown size={20} />, label: 'Install app', action: () => { setShowMore(false); install(); } }] : []),
+                  { icon: <LogOut size={20} />, label: 'Sign Out', action: () => { setShowMore(false); signOutAndClear(); } },
+                ] as { icon: React.ReactNode; label: string; action: () => void; disabled?: boolean }[]).map((item, i) => (
                   <button
                     key={i}
                     onClick={item.action}
-                    disabled={(item as any).disabled}
+                    disabled={item.disabled}
                     style={{
                       display: 'flex', alignItems: 'center', gap: 16, width: '100%',
                       padding: '16px 20px', background: 'none', border: 'none', borderRadius: 9999,
-                      fontSize: 15, fontWeight: 500, color: 'var(--text-primary)', cursor: (item as any).disabled ? 'default' : 'pointer',
+                      fontSize: 15, fontWeight: 500, color: 'var(--text-primary)', cursor: item.disabled ? 'default' : 'pointer',
                       fontFamily: 'inherit', transition: 'all 0.2s cubic-bezier(0.2, 0, 0, 1)',
                       minHeight: 56, WebkitTapHighlightColor: 'transparent',
-                      opacity: (item as any).disabled ? 0.35 : 1,
+                      opacity: item.disabled ? 0.35 : 1,
                     }}
                   >
                     <span style={{
@@ -591,6 +618,7 @@ export default function TopNav({ view, setView, search, setSearch, onMenuClick, 
             ['board', LayoutGrid, 'Board view'],
             ['table', Table2, 'Table view'],
             ['calendar', Calendar, 'Calendar view'],
+            ['timeline', GanttChart, 'Timeline view'],
           ] as const).map(([v, Icon, label]) => (
             <button
               key={v}

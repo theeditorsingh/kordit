@@ -1,6 +1,6 @@
 export type Priority = 'none' | 'urgent' | 'high' | 'medium' | 'low';
 export type Theme = 'dark' | 'light';
-export type ViewMode = 'board' | 'table' | 'calendar';
+export type ViewMode = 'board' | 'table' | 'calendar' | 'timeline';
 export type Visibility = 'Private' | 'Workspace' | 'Public';
 
 export interface Label {
@@ -39,6 +39,65 @@ export interface Card {
   reminderAt?: string | null;
   /** When the card was ticked off. Completed cards show in their column's Completed section. */
   completedAt?: string | null;
+  /** Timeline view: when work starts. The due date is when it ends. */
+  startDate?: string | null;
+  /** Completing a repeating card creates the next one */
+  recurrence?: Recurrence;
+  /** Planned and logged effort, in minutes */
+  estimateMinutes?: number;
+  timeSpentMinutes?: number;
+  /** Values of the board's custom fields, keyed by field id */
+  customFields?: Record<string, CustomFieldValue>;
+  /** Number of files attached (display only; the files load when the card opens) */
+  attachmentCount?: number;
+}
+
+export type Recurrence = '' | 'daily' | 'weekdays' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
+
+export type CustomFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
+export type CustomFieldValue = string | number | boolean | null;
+
+export interface CustomFieldOption {
+  id: string;
+  label: string;
+  color: string;
+}
+
+export interface CustomFieldDef {
+  id: string;
+  name: string;
+  type: CustomFieldType;
+  options: CustomFieldOption[];
+}
+
+export type RelationType = 'blocks' | 'relates';
+
+/** "blocks": fromCardId must be finished before toCardId can start */
+export interface CardRelation {
+  id: string;
+  type: RelationType;
+  fromCardId: string;
+  toCardId: string;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  createdAt: string;
+  uploadedById?: string;
+  uploadedBy?: { name: string | null; username: string | null };
+}
+
+export interface TimeEntry {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  minutes: number;
+  note: string;
+  userId: string;
+  user?: { name: string | null; username: string | null };
 }
 
 export type ColumnSort = 'manual' | 'dueDate' | 'priority' | 'newest';
@@ -84,6 +143,10 @@ export interface Board {
   labelColors?: string[];
   /** Workspace that holds this board, if any */
   workspaceId?: string | null;
+  /** Field definitions shown on every card of this board */
+  customFields?: CustomFieldDef[];
+  /** Dependencies between this board's cards */
+  relations?: CardRelation[];
 }
 
 export type WorkspaceRole = 'Owner' | 'Admin' | 'Member';
@@ -99,10 +162,26 @@ export interface Workspace {
   createdAt: string;
 }
 
+/** What an activity or audit entry recorded. The keys depend on the action. */
+export interface ActivityDetails {
+  cardTitle?: string;
+  columnTitle?: string;
+  boardTitle?: string;
+  fromColumn?: string;
+  toColumn?: string;
+  email?: string;
+  name?: string;
+  boardId?: string;
+  cardId?: string;
+  fields?: string[];
+  count?: number;
+  [key: string]: unknown;
+}
+
 export interface Activity {
   id: string;
   action: string;
-  details: Record<string, any>;
+  details: ActivityDetails;
   createdAt: string;
   boardId: string;
   cardId?: string | null;
@@ -125,14 +204,37 @@ export interface Automation {
   name: string;
   isActive: boolean;
   trigger: AutomationTrigger;
-  condition: Record<string, any>;
+  condition: AutomationCondition;
   action: AutomationAction;
-  actionConfig: Record<string, any>;
+  actionConfig: AutomationConfig;
   boardId: string;
 }
 
-export type AutomationTrigger = 'card_moved_to' | 'due_date_passed' | 'checklist_completed' | 'card_created';
-export type AutomationAction = 'move_card' | 'set_priority' | 'complete_checklist' | 'set_due_date';
+/** Narrows when a rule runs (all optional; empty = always) */
+export interface AutomationCondition {
+  columnId?: string;
+  labelName?: string;
+  memberId?: string;
+  priority?: string;
+}
+
+/** Settings for a rule's action */
+export interface AutomationConfig {
+  targetColumnId?: string;
+  priority?: string;
+  daysFromNow?: number;
+  memberId?: string;
+  labelName?: string;
+  labelColor?: string;
+  text?: string;
+}
+
+export type AutomationTrigger =
+  | 'card_moved_to' | 'due_date_passed' | 'checklist_completed' | 'card_created'
+  | 'label_added' | 'card_assigned' | 'card_completed' | 'priority_changed';
+export type AutomationAction =
+  | 'move_card' | 'set_priority' | 'complete_checklist' | 'set_due_date'
+  | 'assign_member' | 'add_label' | 'remove_label' | 'add_comment' | 'notify_member' | 'mark_complete';
 
 
 export interface AppState {

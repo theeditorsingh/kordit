@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useTransition } from 'react';
+import Image from 'next/image';
 import { useSession } from 'next-auth/react';
 import { signIn, signOut } from 'next-auth/react';
 import {
@@ -42,7 +43,7 @@ function avatarColor(id: string) {
 }
 
 export default function ProfileModal({ onClose, initialTab = 'profile' }: { onClose: () => void, initialTab?: Tab }) {
-  const { data: session, update: updateSession } = useSession();
+  const { update: updateSession } = useSession();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [userData, setUserData] = useState<UserData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -108,8 +109,8 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
         // Refresh local user data
         const u = await getCurrentUserAction();
         if (u) setUserData(u as UserData);
-      } catch (e: any) {
-        setProfileMsg({ type: 'error', text: e.message ?? 'Failed to update profile' });
+      } catch (e) {
+        setProfileMsg({ type: 'error', text: e instanceof Error ? e.message : 'Failed to update profile' });
       }
     });
   }
@@ -128,8 +129,8 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
         // Refresh user data so hasPassword updates
         const u = await getCurrentUserAction();
         if (u) setUserData(u as UserData);
-      } catch (e: any) {
-        setPwMsg({ type: 'error', text: e.message ?? 'Failed to change password' });
+      } catch (e) {
+        setPwMsg({ type: 'error', text: e instanceof Error ? e.message : 'Failed to change password' });
       }
     });
   }
@@ -150,8 +151,8 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
         }
         setResetLinkSent(true);
         setResetMsg({ type: 'success', text: 'Password reset email sent! Check your inbox and click the link to set a new password.' });
-      } catch (e: any) {
-        setResetMsg({ type: 'error', text: e.message ?? 'Failed to send reset email' });
+      } catch (e) {
+        setResetMsg({ type: 'error', text: e instanceof Error ? e.message : 'Failed to send reset email' });
       }
     });
   }
@@ -161,8 +162,8 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
       try {
         await deleteAccountAction(confirmText);
         signOut({ callbackUrl: '/login' });
-      } catch (e: any) {
-        setDangerMsg({ type: 'error', text: e.message ?? 'Failed to delete account' });
+      } catch (e) {
+        setDangerMsg({ type: 'error', text: e instanceof Error ? e.message : 'Failed to delete account' });
       }
     });
   }
@@ -210,7 +211,7 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
             <div className={styles.miniProfile}>
               <div className={styles.miniAvatar} style={{ background: bgColor }}>
                 {avatarUrl ? (
-                  <img src={avatarUrl} alt={name || 'avatar'} />
+                  <Image src={avatarUrl} alt={name || 'avatar'} width={40} height={40} unoptimized />
                 ) : (
                   <span>{initials}</span>
                 )}
@@ -296,7 +297,7 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
                     <div className={styles.avatarWrap}>
                       <div className={styles.avatarPreview} style={{ background: bgColor }}>
                         {avatarUrl ? (
-                          <img src={avatarUrl} alt="avatar preview" />
+                          <Image src={avatarUrl} alt="avatar preview" width={72} height={72} unoptimized />
                         ) : (
                           <span>{initials}</span>
                         )}
@@ -512,7 +513,7 @@ export default function ProfileModal({ onClose, initialTab = 'profile' }: { onCl
                             <div>
                               <p className={styles.resetCardTitle}>Forgot your password?</p>
                               <p className={styles.resetCardDesc}>
-                                We'll send a magic link to <strong>{userData.email}</strong>. Your current password will be cleared so you can sign in and set a new one.
+                                We’ll send a magic link to <strong>{userData.email}</strong>. Your current password will be cleared so you can sign in and set a new one.
                               </p>
                             </div>
                           </div>

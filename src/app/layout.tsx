@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import './globals.css';
-import { BoardProvider } from '@/context/BoardContext';
+import { BoardProvider, type ServerBoard } from '@/context/BoardContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import AuthProvider from '@/components/AuthProvider';
 import OfflineBanner from '@/components/OfflineBanner';
@@ -40,7 +40,7 @@ import { ConfirmProvider } from "@/components/ConfirmDialog";
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions);
-  let initialBoards: any[] = [];
+  let initialBoards: ServerBoard[] = [];
 
   if (session?.user?.id) {
     initialBoards = await loadBoardsForUser(session.user.id);
@@ -75,18 +75,23 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </ConfirmProvider>
           </ThemeProvider>
         </AuthProvider>
-        {/* Register Service Worker */}
+        {/* Register the service worker, and keep the browser's "install app" prompt for the Install menu item */}
         <Script id="sw-register" strategy="afterInteractive">
           {`
+            window.addEventListener('beforeinstallprompt', function(e) {
+              e.preventDefault();
+              window.__korditInstallPrompt = e;
+              window.dispatchEvent(new Event('kordit:installable'));
+            });
+            window.addEventListener('appinstalled', function() {
+              window.__korditInstallPrompt = null;
+              window.dispatchEvent(new Event('kordit:installable'));
+            });
             if ('serviceWorker' in navigator) {
               window.addEventListener('load', function() {
-                navigator.serviceWorker.register('/sw.js')
-                  .then(function(reg) {
-                    console.log('SW registered:', reg.scope);
-                  })
-                  .catch(function(err) {
-                    console.log('SW registration failed:', err);
-                  });
+                navigator.serviceWorker.register('/sw.js').catch(function(err) {
+                  console.warn('Offline support is unavailable:', err);
+                });
               });
             }
           `}

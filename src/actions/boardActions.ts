@@ -12,6 +12,18 @@ import { isValidBackground, isHexColor } from "@/utils/boardBackground";
 import { sanitizeColumnSettings } from "@/utils/columnSettings";
 import { createNotification, createNotifications, mentionedUsernames } from "@/lib/notifications";
 import { LIMITS, enforce } from "@/lib/rateLimit";
+import { verifyBoardAccess } from "@/lib/boardAccess";
+import {
+  MAX_CARD_TITLE, MAX_DESCRIPTION, isSafeCoverImage, ID_PATTERN, PRIORITIES,
+  cleanString, parseOptionalDate, cleanLabels, cleanChecklist, cleanMinutes, cleanCustomFieldValues, toFieldDefs, isId,
+} from "@/lib/sanitize";
+import {
+  logActivity, boardMemberIds, createCard, updateCard, moveCard, deleteCard, afterBulkCompleted,
+  AUTOMATION_TRIGGERS, AUTOMATION_ACTIONS, cleanAutomationConfig, serializeCard,
+} from "@/lib/cardService";
+import { emitBoardEvent } from "@/lib/webhooks";
+import { isRecurrence } from "@/utils/recurrence";
+import type { Prisma } from "@prisma/client";
 
 function getResend() {
   return new Resend(process.env.RESEND_API_KEY);
@@ -25,22 +37,17 @@ async function getAuthUser() {
   return session.user;
 }
 
+/** The browser's Date#getTimezoneOffset(), when sent along with a change */
+function tzOpts(tzOffsetMinutes: unknown) {
+  const n = Number(tzOffsetMinutes);
+  return Number.isFinite(n) ? { tzOffsetMinutes: n } : {};
+}
+
 function generateSlug(title: string) {
   return title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)+/g, '') + '-' + Math.random().toString(36).substring(2, 6);
-}
-
-async function verifyBoardAccess(boardId: string, userId: string, requiredRole?: string) {
-  const member = await prisma.member.findUnique({
-    where: { boardId_userId: { boardId, userId } }
-  });
-  if (!member) throw new Error("Unauthorized");
-  // Guests are read-only — block all write mutations
-  if (member.role === 'Guest') throw new Error("Guests have read-only access");
-  if (requiredRole && member.role !== requiredRole) throw new Error(`Requires ${requiredRole} role`);
-  return member;
 }
 
 function escapeHtml(value: string) {
@@ -54,97 +61,11 @@ function escapeHtml(value: string) {
 
 const VISIBILITIES = ['Private', 'Workspace', 'Public'];
 
-// ── Input sanitizing ────────────────────────────────────────────────────────
-// Card fields arrive straight from the client, so shape-check everything before storing it.
-
-const MAX_CARD_TITLE = 500;
-const MAX_DESCRIPTION = 20000;
-const MAX_LIST_ITEMS = 50;
-const SAFE_IMAGE_URL = /^https:\/\/[^\s"'()<>\\]+$/;
-
-function cleanString(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.slice(0, max) : '';
-}
-
-/** A date from client input, or null when empty. Throws on anything unparseable. */
-function parseOptionalDate(value: unknown): Date | null {
-  if (value === null || value === undefined || value === '') return null;
-  if (typeof value !== 'string' && typeof value !== 'number') throw new Error("Invalid date");
-  const date = new Date(value);
-  if (isNaN(date.getTime())) throw new Error("Invalid date");
-  return date;
-}
-
-function cleanLabels(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return value.slice(0, MAX_LIST_ITEMS)
-    .filter((l): l is Record<string, unknown> => !!l && typeof l === 'object')
-    .map((l) => ({
-      id: cleanString(l.id, 64),
-      name: cleanString(l.name, 50),
-      color: typeof l.color === 'string' && isHexColor(l.color) ? l.color : '#0052CC',
-    }));
-}
-
-function cleanChecklist(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return value.slice(0, 200)
-    .filter((i): i is Record<string, unknown> => !!i && typeof i === 'object')
-    .map((i) => ({ id: cleanString(i.id, 64), text: cleanString(i.text, 500), done: i.done === true }));
-}
-
-function cleanCoverImage(value: unknown): string {
-  const url = typeof value === 'string' ? value.trim() : '';
-  if (url && (url.length > 500 || !SAFE_IMAGE_URL.test(url))) throw new Error("Cover image must be an https:// URL");
-  return url;
-}
-
-function cleanCoverColor(value: unknown): string {
-  const color = typeof value === 'string' ? value : '';
-  if (color && !isHexColor(color)) throw new Error("Invalid colour");
-  return color;
-}
-
-/** Keeps only ids of people who are members of the board (no notifying strangers). */
-async function boardMemberIds(boardId: string, ids: unknown): Promise<string[]> {
-  if (!Array.isArray(ids)) return [];
-  const wanted = [...new Set(ids.filter((id): id is string => typeof id === 'string'))].slice(0, MAX_LIST_ITEMS);
-  if (!wanted.length) return [];
-  const members = await prisma.member.findMany({ where: { boardId, userId: { in: wanted } }, select: { userId: true } });
-  const allowed = new Set(members.map((m) => m.userId));
-  return wanted.filter((id) => allowed.has(id));
-}
-
-const AUTOMATION_TRIGGERS = ['card_moved_to', 'card_created', 'checklist_completed', 'due_date_passed'];
-const AUTOMATION_ACTIONS = ['move_card', 'set_priority', 'complete_checklist', 'set_due_date'];
-
-function cleanAutomationConfig(condition: unknown, actionConfig: unknown) {
-  const c = (condition && typeof condition === 'object' ? condition : {}) as Record<string, unknown>;
-  const a = (actionConfig && typeof actionConfig === 'object' ? actionConfig : {}) as Record<string, unknown>;
-  const cleanCondition: Record<string, string> = {};
-  if (typeof c.columnId === 'string' && ID_PATTERN.test(c.columnId)) cleanCondition.columnId = c.columnId;
-  const cleanAction: Record<string, string | number> = {};
-  if (typeof a.targetColumnId === 'string' && ID_PATTERN.test(a.targetColumnId)) cleanAction.targetColumnId = a.targetColumnId;
-  if (typeof a.priority === 'string' && PRIORITIES.includes(a.priority)) cleanAction.priority = a.priority;
-  if (a.daysFromNow !== undefined) {
-    const days = Math.floor(Number(a.daysFromNow));
-    if (!Number.isFinite(days) || days < 0 || days > 365) throw new Error("Days must be between 0 and 365");
-    cleanAction.daysFromNow = days;
-  }
-  return { condition: cleanCondition, actionConfig: cleanAction };
-}
-
-async function logActivity(boardId: string, userId: string, action: string, details: Record<string, any> = {}, cardId?: string) {
-  await prisma.activity.create({
-    data: { boardId, userId, action, details, cardId }
-  });
-}
-
 // Persist sensitive actions to the AuditLog table (admin-visible)
-async function logAuditEvent(actorId: string, action: string, target: string, details: Record<string, any> = {}) {
+async function logAuditEvent(actorId: string, action: string, target: string, details: Record<string, unknown> = {}) {
   try {
     await prisma.auditLog.create({
-      data: { actorId, action, target, details }
+      data: { actorId, action, target, details: details as Prisma.InputJsonValue }
     });
   } catch {
     // Non-fatal — audit logging should never break the main operation
@@ -217,7 +138,7 @@ export async function deleteBoardAction(boardId: string) {
   revalidatePath('/');
 }
 
-export async function updateBoardAction(boardId: string, updates: Record<string, any>) {
+export async function updateBoardAction(boardId: string, updates: Record<string, unknown>) {
   const user = await getAuthUser();
   // Who can see the board, and which workspace holds it, are admin decisions; everything else any member may change
   const adminOnly = updates.visibility !== undefined || updates.workspaceId !== undefined;
@@ -229,7 +150,7 @@ export async function updateBoardAction(boardId: string, updates: Record<string,
       throw new Error("You are not a member of that workspace");
     }
   }
-  if (updates.visibility !== undefined && !VISIBILITIES.includes(updates.visibility)) {
+  if (updates.visibility !== undefined && (typeof updates.visibility !== 'string' || !VISIBILITIES.includes(updates.visibility))) {
     throw new Error("Invalid visibility");
   }
   if (updates.title !== undefined) {
@@ -251,14 +172,19 @@ export async function updateBoardAction(boardId: string, updates: Record<string,
     }
   }
 
+  if (updates.color !== undefined && (typeof updates.color !== 'string' || !isHexColor(updates.color))) {
+    throw new Error("Invalid colour");
+  }
+
+  // Every value below was checked above
   const allowedFields = ['title', 'color', 'background', 'backgroundType', 'visibility', 'labelColors', 'workspaceId'];
-  const data: Record<string, any> = {};
+  const data: Record<string, unknown> = {};
   for (const key of allowedFields) {
     if (updates[key] !== undefined) data[key] = updates[key];
   }
 
   if (Object.keys(data).length > 0) {
-    const board = await prisma.board.update({ where: { id: boardId }, data, select: { workspaceId: true, visibility: true } });
+    const board = await prisma.board.update({ where: { id: boardId }, data: data as Prisma.BoardUncheckedUpdateInput, select: { workspaceId: true, visibility: true } });
     // A workspace-visible board in a workspace is open to that workspace's members
     // (the same rule the Team invite flow applies). Leaving a workspace revokes no one.
     if (('workspaceId' in data || 'visibility' in data) && board.workspaceId && board.visibility === 'Workspace') {
@@ -324,14 +250,14 @@ export async function saveBoardAsTemplateAction(boardId: string) {
       ownerId: user.id,
       background: board.background,
       backgroundType: board.backgroundType,
-      labelColors: board.labelColors as any,
+      labelColors: board.labelColors as Prisma.InputJsonValue,
       columns: {
         create: board.columns.map((col, idx) => ({
           title: col.title,
           color: col.color,
           icon: col.icon,
           wipLimit: col.wipLimit,
-          settings: col.settings as any,
+          settings: col.settings as Prisma.InputJsonValue,
           order: idx,
         }))
       },
@@ -380,14 +306,14 @@ export async function moveColumnAction(boardId: string, columnOrders: { id: stri
   );
 }
 
-export async function updateColumnAction(boardId: string, columnId: string, updates: Record<string, any>) {
+export async function updateColumnAction(boardId: string, columnId: string, updates: Record<string, unknown>) {
   const user = await getAuthUser();
   await verifyBoardAccess(boardId, user.id);
 
   const column = await prisma.column.findUnique({ where: { id: columnId } });
   if (column?.boardId !== boardId) throw new Error("Unauthorized");
 
-  const data: Record<string, any> = {};
+  const data: Prisma.ColumnUpdateInput = {};
   if (updates.title !== undefined) {
     const title = typeof updates.title === 'string' ? updates.title.trim() : '';
     if (!title || title.length > 100) throw new Error("Column title must be 1-100 characters");
@@ -399,7 +325,7 @@ export async function updateColumnAction(boardId: string, columnId: string, upda
   }
   if (updates.icon !== undefined) data.icon = String(updates.icon).slice(0, 32);
   if (updates.wipLimit !== undefined) data.wipLimit = Math.max(0, Math.floor(Number(updates.wipLimit) || 0));
-  if (updates.settings !== undefined) data.settings = sanitizeColumnSettings(updates.settings);
+  if (updates.settings !== undefined) data.settings = sanitizeColumnSettings(updates.settings) as Prisma.InputJsonValue;
 
   if (Object.keys(data).length > 0) {
     await prisma.column.update({ where: { id: columnId }, data });
@@ -422,217 +348,27 @@ export async function deleteColumnAction(boardId: string, columnId: string) {
 
 // ── Card Actions ────────────────────────────────────────────────────────────
 
+// The work happens in lib/cardService (shared with the REST API); these check the session.
+
 export async function createCardAction(boardId: string, columnId: string, title: string, description: string = '', dueDate: string | null = null) {
   const user = await getAuthUser();
-  await verifyBoardAccess(boardId, user.id);
-  const trimmedTitle = title?.trim();
-  if (!trimmedTitle || trimmedTitle.length > 500) throw new Error("Card title must be 1-500 characters");
-
-  const column = await prisma.column.findUnique({ where: { id: columnId } });
-  if (column?.boardId !== boardId) throw new Error("Unauthorized");
-  // The column can give its new cards a starting priority and label
-  const colSettings = sanitizeColumnSettings(column.settings);
-
-  const lastCard = await prisma.card.findFirst({
-    where: { columnId },
-    orderBy: { order: 'desc' }
-  });
-
-  const card = await prisma.card.create({
-    data: {
-      title: trimmedTitle,
-      description: cleanString(description, MAX_DESCRIPTION),
-      boardId,
-      columnId,
-      order: lastCard ? lastCard.order + 1 : 0,
-      dueDate: parseOptionalDate(dueDate),
-      ...(colSettings.defaultPriority ? { priority: colSettings.defaultPriority } : {}),
-      ...(colSettings.defaultLabel ? { labels: [colSettings.defaultLabel] as any } : {}),
-    }
-  });
-
-  await logActivity(boardId, user.id, 'card_created', { cardTitle: trimmedTitle, columnId }, card.id);
-  await runAutomations(boardId, 'card_created', { cardId: card.id, columnId });
-  return card;
+  return createCard(user, boardId, columnId, { title, description, dueDate });
 }
 
-export async function moveCardAction(cardId: string, sourceColId: string, destColId: string, newOrder: number) {
+/** `tzOffsetMinutes` is the browser's Date#getTimezoneOffset(), used when a repeating card completes */
+export async function moveCardAction(cardId: string, _sourceColId: string, destColId: string, newOrder: number, tzOffsetMinutes?: number) {
   const user = await getAuthUser();
-
-  const card = await prisma.card.findUnique({
-    where: { id: cardId },
-    include: { board: { select: { title: true } } },
-  });
-  if (!card) throw new Error("Card not found");
-  await verifyBoardAccess(card.boardId, user.id);
-
-  // Trust the database, not the client, for where the card currently is,
-  // and make sure the destination column is on the same board.
-  sourceColId = card.columnId;
-  let completeOnArrival = false;
-  if (destColId !== sourceColId) {
-    const destColumn = await prisma.column.findUnique({ where: { id: destColId } });
-    if (destColumn?.boardId !== card.boardId) throw new Error("Unauthorized");
-    // Column setting: cards moved here are marked completed
-    completeOnArrival = !!sanitizeColumnSettings(destColumn.settings).autoComplete && !card.completedAt;
-  }
-
-  // Move the card to its new column/position first
-  if (sourceColId === destColId) {
-    // Reorder within the same column
-    const colCards = await prisma.card.findMany({
-      where: { columnId: sourceColId },
-      orderBy: { order: 'asc' },
-    });
-
-    // Remove the card from its current position and insert at newOrder
-    const filtered = colCards.filter(c => c.id !== cardId);
-    const movedCard = colCards.find(c => c.id === cardId)!;
-    filtered.splice(newOrder, 0, movedCard);
-
-    // Batch-update all order values in a transaction
-    await prisma.$transaction(
-      filtered.map((c, idx) =>
-        prisma.card.update({ where: { id: c.id }, data: { order: idx } })
-      )
-    );
-  } else {
-    // Move across columns — update column assignment
-    await prisma.card.update({
-      where: { id: cardId },
-      data: { columnId: destColId, ...(completeOnArrival ? { completedAt: new Date() } : {}) }
-    });
-
-    // Reorder source column (close the gap)
-    const srcCards = await prisma.card.findMany({
-      where: { columnId: sourceColId },
-      orderBy: { order: 'asc' },
-    });
-    // Reorder destination column (insert at newOrder)
-    const dstCards = await prisma.card.findMany({
-      where: { columnId: destColId },
-      orderBy: { order: 'asc' },
-    });
-
-    // In dst, the moved card is already there from the update above.
-    // Remove it and re-insert at the desired position.
-    const dstFiltered = dstCards.filter(c => c.id !== cardId);
-    const movedCard = dstCards.find(c => c.id === cardId)!;
-    dstFiltered.splice(newOrder, 0, movedCard);
-
-    // Batch-update both columns in a single transaction
-    await prisma.$transaction([
-      ...srcCards.map((c, idx) =>
-        prisma.card.update({ where: { id: c.id }, data: { order: idx } })
-      ),
-      ...dstFiltered.map((c, idx) =>
-        prisma.card.update({ where: { id: c.id }, data: { order: idx } })
-      ),
-    ]);
-
-    const sourceCol = await prisma.column.findUnique({ where: { id: sourceColId } });
-    const destCol = await prisma.column.findUnique({ where: { id: destColId } });
-    await logActivity(card.boardId, user.id, 'card_moved', {
-      cardTitle: card.title,
-      fromColumn: sourceCol?.title,
-      toColumn: destCol?.title,
-    }, cardId);
-
-    await runAutomations(card.boardId, 'card_moved_to', { cardId, columnId: destColId });
-  }
+  await moveCard(user, cardId, destColId, newOrder, tzOpts(tzOffsetMinutes));
 }
 
-export async function updateCardAction(boardId: string, cardId: string, updates: Record<string, any>) {
+export async function updateCardAction(boardId: string, cardId: string, updates: Record<string, unknown>, tzOffsetMinutes?: number) {
   const user = await getAuthUser();
-  await verifyBoardAccess(boardId, user.id);
-
-  const card = await prisma.card.findUnique({
-    where: { id: cardId },
-    include: { board: { select: { title: true } } },
-  });
-  if (card?.boardId !== boardId) throw new Error("Unauthorized");
-
-  if (!updates || typeof updates !== 'object') throw new Error("Invalid request");
-  const data: Record<string, any> = {};
-  if (updates.title !== undefined) {
-    const title = typeof updates.title === 'string' ? updates.title.trim() : '';
-    if (!title || title.length > MAX_CARD_TITLE) throw new Error("Card title must be 1-500 characters");
-    data.title = title;
-  }
-  if (updates.description !== undefined) data.description = cleanString(updates.description, MAX_DESCRIPTION);
-  if (updates.priority !== undefined) {
-    if (!PRIORITIES.includes(updates.priority)) throw new Error("Invalid priority");
-    data.priority = updates.priority;
-  }
-  if (updates.coverImage !== undefined) data.coverImage = cleanCoverImage(updates.coverImage);
-  if (updates.coverColor !== undefined) data.coverColor = cleanCoverColor(updates.coverColor);
-
-  if (updates.dueDate !== undefined) data.dueDate = parseOptionalDate(updates.dueDate);
-  if (updates.reminderAt !== undefined) data.reminderAt = parseOptionalDate(updates.reminderAt);
-  if (updates.completedAt !== undefined) data.completedAt = parseOptionalDate(updates.completedAt);
-
-  if (updates.labels !== undefined) data.labels = cleanLabels(updates.labels);
-  if (updates.checklist !== undefined) data.checklist = cleanChecklist(updates.checklist);
-  if (updates.assigneeIds !== undefined) data.assigneeIds = await boardMemberIds(boardId, updates.assigneeIds);
-
-  if (Object.keys(data).length > 0) {
-    await prisma.card.update({ where: { id: cardId }, data });
-
-    if (Array.isArray(data.assigneeIds)) {
-      const previous = Array.isArray(card.assigneeIds) ? card.assigneeIds.filter((id): id is string => typeof id === 'string') : [];
-      const added = (data.assigneeIds as string[]).filter((id) => !previous.includes(id));
-      if (added.length) {
-        const actor = user.name || user.email || 'A teammate';
-        await createNotifications(added.map((userId) => ({
-          userId,
-          actorId: user.id,
-          boardId,
-          cardId,
-          type: 'assignment',
-          message: `${actor} assigned you to “${card.title}” on ${card.board.title}`,
-        })));
-      }
-    }
-
-    const changedFields = Object.keys(data);
-    await logActivity(boardId, user.id, 'card_updated', { cardId, fields: changedFields }, cardId);
-
-    if (data.checklist) {
-      const allDone = data.checklist.length > 0 && data.checklist.every((item: { done: boolean }) => item.done);
-      if (allDone) {
-        await runAutomations(boardId, 'checklist_completed', { cardId });
-      }
-    }
-  }
+  await updateCard(user, boardId, cardId, updates, tzOpts(tzOffsetMinutes));
 }
 
 export async function deleteCardAction(boardId: string, cardId: string) {
   const user = await getAuthUser();
-  await verifyBoardAccess(boardId, user.id);
-
-  const card = await prisma.card.findUnique({ where: { id: cardId } });
-  if (card?.boardId !== boardId) throw new Error("Unauthorized");
-
-  const columnId = card.columnId;
-  await prisma.card.delete({ where: { id: cardId } });
-
-  // Reorder remaining cards in the column to close the gap
-  const remaining = await prisma.card.findMany({
-    where: { columnId },
-    orderBy: { order: 'asc' },
-  });
-  if (remaining.length > 0) {
-    await prisma.$transaction(
-      remaining.map((c, idx) =>
-        prisma.card.update({ where: { id: c.id }, data: { order: idx } })
-      )
-    );
-  }
-
-  if (card) {
-    await logActivity(boardId, user.id, 'card_deleted', { cardTitle: card.title });
-    await logAuditEvent(user.id, 'card_deleted', cardId, { cardTitle: card.title, boardId });
-  }
+  await deleteCard(user, boardId, cardId);
 }
 
 export async function bulkDeleteCardsAction(boardId: string, cardIds: string[]) {
@@ -644,9 +380,10 @@ export async function bulkDeleteCardsAction(boardId: string, cardIds: string[]) 
   await logAuditEvent(user.id, 'cards_bulk_deleted', boardId, { count: cardIds.length, boardId });
 }
 
-export async function bulkMoveCardsAction(boardId: string, cardIds: string[], targetColId: string) {
+export async function bulkMoveCardsAction(boardId: string, cardIds: string[], targetColId: string, tzOffsetMinutes?: number) {
   const user = await getAuthUser();
   await verifyBoardAccess(boardId, user.id);
+  if (!Array.isArray(cardIds) || cardIds.length > 1000) throw new Error("Invalid request");
 
   const targetCol = await prisma.column.findUnique({ where: { id: targetColId } });
   if (targetCol?.boardId !== boardId) throw new Error("Unauthorized");
@@ -658,9 +395,11 @@ export async function bulkMoveCardsAction(boardId: string, cardIds: string[], ta
   const sourceColIds = [...new Set(cardsToMove.map(c => c.columnId))];
 
   // Column setting: cards moved here are marked completed
+  let newlyCompleted: string[] = [];
   if (sanitizeColumnSettings(targetCol.settings).autoComplete) {
+    newlyCompleted = cardsToMove.filter((c) => !c.completedAt && c.columnId !== targetColId).map((c) => c.id);
     await prisma.card.updateMany({
-      where: { id: { in: cardIds }, boardId, completedAt: null, NOT: { columnId: targetColId } },
+      where: { id: { in: newlyCompleted }, boardId },
       data: { completedAt: new Date() }
     });
   }
@@ -687,6 +426,8 @@ export async function bulkMoveCardsAction(boardId: string, cardIds: string[], ta
   if (reorderOps.length > 0) {
     await prisma.$transaction(reorderOps);
   }
+  // Repeating cards that this move completed get their next copy
+  if (newlyCompleted.length) await afterBulkCompleted(newlyCompleted, user, tzOpts(tzOffsetMinutes));
 }
 
 export async function bulkCopyCardsAction(boardId: string, cardIds: string[], targetColId: string) {
@@ -707,12 +448,16 @@ export async function bulkCopyCardsAction(boardId: string, cardIds: string[], ta
     columnId: targetColId,
     order: c.order,
     priority: c.priority,
-    labels: c.labels as any,
-    checklist: c.checklist as any,
+    labels: c.labels as Prisma.InputJsonValue,
+    checklist: c.checklist as Prisma.InputJsonValue,
     dueDate: c.dueDate,
-    assigneeIds: c.assigneeIds ? (c.assigneeIds as any) : [],
+    startDate: c.startDate,
+    assigneeIds: Array.isArray(c.assigneeIds) ? c.assigneeIds.filter((id): id is string => typeof id === 'string') : [],
     coverImage: c.coverImage,
     coverColor: c.coverColor,
+    recurrence: c.recurrence,
+    estimateMinutes: c.estimateMinutes,
+    customFields: c.customFields as Prisma.InputJsonValue,
   }));
 
   if (newCardsData.length > 0) {
@@ -736,10 +481,22 @@ export async function moveCardAcrossBoardsAction(cardId: string, targetBoardId: 
   const allowed = new Set(targetMembers.map((member) => member.userId));
   const assigneeIds = Array.isArray(card.assigneeIds) ? card.assigneeIds.filter((id): id is string => typeof id === 'string' && allowed.has(id)) : [];
   const oldBoardId = card.boardId;
-  await prisma.card.update({
-    where: { id: cardId },
-    data: { boardId: targetBoardId, columnId: targetColumnId, assigneeIds, order: (last._max.order ?? -1) + 1 },
-  });
+  const sameBoard = oldBoardId === targetBoardId;
+  await prisma.$transaction([
+    prisma.card.update({
+      where: { id: cardId },
+      data: {
+        boardId: targetBoardId, columnId: targetColumnId, assigneeIds, order: (last._max.order ?? -1) + 1,
+        // Field values belong to the old board's fields
+        ...(sameBoard ? {} : { customFields: {} }),
+      },
+    }),
+    // Dependencies only link cards on one board; attachments follow the card
+    ...(sameBoard ? [] : [
+      prisma.cardRelation.deleteMany({ where: { OR: [{ fromCardId: cardId }, { toCardId: cardId }] } }),
+      prisma.attachment.updateMany({ where: { cardId }, data: { boardId: targetBoardId } }),
+    ]),
+  ]);
   await logActivity(oldBoardId, user.id, 'card_moved_out', { cardTitle: card.title, targetBoardId });
   await logActivity(targetBoardId, user.id, 'card_moved_in', { cardTitle: card.title, sourceBoardId: oldBoardId }, cardId);
   revalidatePath('/');
@@ -766,12 +523,16 @@ export async function copyCardAcrossBoardsAction(cardId: string, targetBoardId: 
       description: card.description,
       priority: card.priority,
       dueDate: card.dueDate,
+      startDate: card.startDate,
       reminderAt: card.reminderAt,
       coverImage: card.coverImage,
       coverColor: card.coverColor,
-      labels: card.labels as any,
-      checklist: card.checklist as any,
+      labels: card.labels as Prisma.InputJsonValue,
+      checklist: card.checklist as Prisma.InputJsonValue,
       assigneeIds,
+      recurrence: card.recurrence,
+      estimateMinutes: card.estimateMinutes,
+      ...(card.boardId === targetBoardId ? { customFields: card.customFields as Prisma.InputJsonValue } : {}),
       boardId: targetBoardId,
       columnId: targetColumnId,
       order: (last._max.order ?? -1) + 1,
@@ -783,9 +544,6 @@ export async function copyCardAcrossBoardsAction(cardId: string, targetBoardId: 
 }
 
 // ── Undo / Redo ─────────────────────────────────────────────────────────────
-
-const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const PRIORITIES = ['none', 'urgent', 'high', 'medium', 'low'];
 
 function assertId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !ID_PATTERN.test(value)) throw new Error("Invalid request");
@@ -801,6 +559,8 @@ export async function applyBoardOpsAction(boardId: string, ops: BoardOp[]) {
   const user = await getAuthUser();
   await verifyBoardAccess(boardId, user.id);
   if (!Array.isArray(ops) || ops.length === 0 || ops.length > 500) throw new Error("Invalid request");
+  const fieldDefs = toFieldDefs(await prisma.customField.findMany({ where: { boardId } }));
+  const minutesOr0 = (value: unknown) => { try { return cleanMinutes(value ?? 0); } catch { return 0; } };
 
   await prisma.$transaction(async (tx) => {
     // 1. Columns first, so restored cards have somewhere to go
@@ -815,7 +575,7 @@ export async function applyBoardOpsAction(boardId: string, ops: BoardOp[]) {
         color: String(col.color ?? '#0052CC').slice(0, 32),
         icon: String(col.icon ?? '').slice(0, 32),
         wipLimit: Math.max(0, Math.floor(Number(col.wipLimit) || 0)),
-        settings: sanitizeColumnSettings(col.settings) as any,
+        settings: sanitizeColumnSettings(col.settings) as Prisma.InputJsonValue,
       };
       if (existing) await tx.column.update({ where: { id: col.id }, data });
       else await tx.column.create({ data: { id: col.id, boardId, order: Math.max(0, Number(op.index) || 0), ...data } });
@@ -841,11 +601,16 @@ export async function applyBoardOpsAction(boardId: string, ops: BoardOp[]) {
         reminderAt: parseOptionalDate(card.reminderAt),
         completedAt: parseOptionalDate(card.completedAt),
         // Undo restores old values: drop anything unsafe rather than fail the whole undo
-        coverImage: coverImage.length <= 500 && SAFE_IMAGE_URL.test(coverImage) ? coverImage : '',
+        coverImage: isSafeCoverImage(coverImage) ? coverImage : '',
         coverColor: isHexColor(coverColor) ? coverColor : '',
-        labels: cleanLabels(card.labels) as any,
-        checklist: cleanChecklist(card.checklist) as any,
-        assigneeIds: (await boardMemberIds(boardId, card.assigneeIds)) as any,
+        labels: cleanLabels(card.labels) as Prisma.InputJsonValue,
+        checklist: cleanChecklist(card.checklist) as Prisma.InputJsonValue,
+        assigneeIds: await boardMemberIds(boardId, card.assigneeIds),
+        startDate: parseOptionalDate(card.startDate),
+        recurrence: isRecurrence(card.recurrence) ? card.recurrence : '',
+        estimateMinutes: minutesOr0(card.estimateMinutes),
+        customFields: cleanCustomFieldValues(card.customFields, fieldDefs) as Prisma.InputJsonValue,
+        // timeSpentMinutes is kept by the time entries themselves, never restored from a snapshot
       };
       if (existing) {
         await tx.card.update({ where: { id: card.id }, data });
@@ -1027,6 +792,10 @@ export async function addCommentAction(boardId: string, cardId: string, content:
   })));
 
   await logActivity(boardId, user.id, 'comment_added', { cardId, preview: content.substring(0, 50) }, cardId);
+  emitBoardEvent(boardId, 'comment.added', {
+    comment: { id: comment.id, cardId, content, createdAt: comment.createdAt.toISOString(), author: comment.user },
+    card: serializeCard(card),
+  });
   revalidatePath('/');
   return comment;
 }
@@ -1048,9 +817,9 @@ export async function createAutomationAction(
   boardId: string,
   name: string,
   trigger: string,
-  condition: Record<string, any>,
+  condition: Record<string, unknown>,
   action: string,
-  actionConfig: Record<string, any>
+  actionConfig: Record<string, unknown>
 ) {
   const user = await getAuthUser();
   await verifyBoardAccess(boardId, user.id, 'Admin');
@@ -1070,7 +839,7 @@ export async function createAutomationAction(
   return automation;
 }
 
-export async function updateAutomationAction(boardId: string, automationId: string, updates: Record<string, any>) {
+export async function updateAutomationAction(boardId: string, automationId: string, updates: Record<string, unknown>) {
   const user = await getAuthUser();
   await verifyBoardAccess(boardId, user.id, 'Admin');
 
@@ -1078,7 +847,7 @@ export async function updateAutomationAction(boardId: string, automationId: stri
   if (auto?.boardId !== boardId) throw new Error("Unauthorized");
 
   if (!updates || typeof updates !== 'object') throw new Error("Invalid request");
-  const data: Record<string, any> = {};
+  const data: Prisma.AutomationUpdateInput = {};
   if (updates.name !== undefined) {
     const name = cleanString(updates.name, 100).trim();
     if (!name) throw new Error("Automation name is required");
@@ -1086,11 +855,11 @@ export async function updateAutomationAction(boardId: string, automationId: stri
   }
   if (updates.isActive !== undefined) data.isActive = updates.isActive === true;
   if (updates.trigger !== undefined) {
-    if (!AUTOMATION_TRIGGERS.includes(updates.trigger)) throw new Error("Invalid trigger");
+    if (typeof updates.trigger !== 'string' || !AUTOMATION_TRIGGERS.includes(updates.trigger)) throw new Error("Invalid trigger");
     data.trigger = updates.trigger;
   }
   if (updates.action !== undefined) {
-    if (!AUTOMATION_ACTIONS.includes(updates.action)) throw new Error("Invalid action");
+    if (typeof updates.action !== 'string' || !AUTOMATION_ACTIONS.includes(updates.action)) throw new Error("Invalid action");
     data.action = updates.action;
   }
   if (updates.condition !== undefined || updates.actionConfig !== undefined) {
@@ -1113,78 +882,6 @@ export async function deleteAutomationAction(boardId: string, automationId: stri
   await prisma.automation.delete({ where: { id: automationId } });
   revalidatePath('/');
 }
-
-// ── Automation Engine ───────────────────────────────────────────────────────
-
-async function runAutomations(boardId: string, triggerType: string, context: Record<string, any>) {
-  try {
-    const automations = await prisma.automation.findMany({
-      where: { boardId, trigger: triggerType, isActive: true }
-    });
-
-    for (const auto of automations) {
-      const condition = auto.condition as Record<string, any>;
-      const actionConfig = auto.actionConfig as Record<string, any>;
-
-      // Check condition
-      if (triggerType === 'card_moved_to' && condition.columnId && condition.columnId !== context.columnId) {
-        continue;
-      }
-
-      // Execute action
-      switch (auto.action) {
-        case 'move_card': {
-          if (actionConfig.targetColumnId && context.cardId) {
-            // Only move within this board
-            const target = await prisma.column.findUnique({ where: { id: actionConfig.targetColumnId } });
-            if (target?.boardId !== boardId) break;
-            await prisma.card.update({
-              where: { id: context.cardId },
-              data: { columnId: actionConfig.targetColumnId }
-            });
-          }
-          break;
-        }
-        case 'set_priority': {
-          if (actionConfig.priority && context.cardId) {
-            await prisma.card.update({
-              where: { id: context.cardId },
-              data: { priority: actionConfig.priority }
-            });
-          }
-          break;
-        }
-        case 'complete_checklist': {
-          if (context.cardId) {
-            const card = await prisma.card.findUnique({ where: { id: context.cardId } });
-            if (card) {
-              const checklist = (card.checklist as any[]).map(item => ({ ...item, done: true }));
-              await prisma.card.update({
-                where: { id: context.cardId },
-                data: { checklist }
-              });
-            }
-          }
-          break;
-        }
-        case 'set_due_date': {
-          if (actionConfig.daysFromNow !== undefined && context.cardId) {
-            const date = new Date();
-            date.setDate(date.getDate() + actionConfig.daysFromNow);
-            await prisma.card.update({
-              where: { id: context.cardId },
-              data: { dueDate: date }
-            });
-          }
-          break;
-        }
-      }
-    }
-  } catch (e) {
-    console.error("Automation execution error:", e);
-  }
-}
-
 
 // ── Board Label Library Actions ─────────────────────────────────────────────
 
@@ -1217,4 +914,309 @@ export async function deleteBoardLabelAction(boardId: string, labelId: string) {
   // Only the entry in the board's label list goes. Cards keep their own copy of
   // the label, so nothing already on a card changes.
   await prisma.boardLabel.deleteMany({ where: { id: labelId, boardId } });
+}
+
+// ── Custom Fields ───────────────────────────────────────────────────────────
+
+const FIELD_TYPES = ['text', 'number', 'date', 'select', 'checkbox'];
+const MAX_FIELDS_PER_BOARD = 30;
+
+function cleanFieldOptions(type: string, options: unknown) {
+  if (type !== 'select') return [];
+  if (!Array.isArray(options)) return [];
+  const seen = new Set<string>();
+  return options.slice(0, 50)
+    .filter((o): o is Record<string, unknown> => !!o && typeof o === 'object')
+    .map((o) => ({
+      id: isId(o.id) ? o.id : crypto.randomUUID(),
+      label: cleanString(o.label, 50).trim(),
+      color: typeof o.color === 'string' && isHexColor(o.color) ? o.color : '#8993A4',
+    }))
+    .filter((o) => o.label && !seen.has(o.id) && seen.add(o.id));
+}
+
+export async function createCustomFieldAction(boardId: string, name: string, type: string, options: unknown = []) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  const cleanName = cleanString(name, 50).trim();
+  if (!cleanName) throw new Error("Field name is required");
+  if (!FIELD_TYPES.includes(type)) throw new Error("Invalid field type");
+  const count = await prisma.customField.count({ where: { boardId } });
+  if (count >= MAX_FIELDS_PER_BOARD) throw new Error(`A board can have at most ${MAX_FIELDS_PER_BOARD} fields`);
+  const field = await prisma.customField.create({
+    data: { boardId, name: cleanName, type, options: cleanFieldOptions(type, options), order: count },
+  });
+  await logActivity(boardId, user.id, 'custom_field_created', { name: cleanName, type });
+  return { id: field.id, name: field.name, type: field.type, options: field.options };
+}
+
+export async function updateCustomFieldAction(boardId: string, fieldId: string, updates: { name?: string; options?: unknown }) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  const field = isId(fieldId) ? await prisma.customField.findUnique({ where: { id: fieldId } }) : null;
+  if (field?.boardId !== boardId) throw new Error("Unauthorized");
+  const data: Prisma.CustomFieldUpdateInput = {};
+  if (updates?.name !== undefined) {
+    const cleanName = cleanString(updates.name, 50).trim();
+    if (!cleanName) throw new Error("Field name is required");
+    data.name = cleanName;
+  }
+  if (updates?.options !== undefined) data.options = cleanFieldOptions(field.type, updates.options);
+  if (Object.keys(data).length) await prisma.customField.update({ where: { id: fieldId }, data });
+}
+
+/** Removes the field and its value from every card on the board. */
+export async function deleteCustomFieldAction(boardId: string, fieldId: string) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id, 'Admin');
+  const field = isId(fieldId) ? await prisma.customField.findUnique({ where: { id: fieldId } }) : null;
+  if (field?.boardId !== boardId) throw new Error("Unauthorized");
+  await prisma.$transaction([
+    prisma.customField.delete({ where: { id: fieldId } }),
+    // jsonb "-" drops the key; parameterised, so the id cannot break out of the query
+    prisma.$executeRaw`UPDATE "Card" SET "customFields" = "customFields" - ${fieldId} WHERE "boardId" = ${boardId} AND "customFields" ? ${fieldId}`,
+  ]);
+  await logActivity(boardId, user.id, 'custom_field_deleted', { name: field.name });
+}
+
+// ── Card Dependencies ───────────────────────────────────────────────────────
+
+/** True when `toCardId` already (transitively) blocks `fromCardId`, so adding from→to would loop. */
+async function wouldCreateCycle(boardId: string, fromCardId: string, toCardId: string) {
+  const edges = await prisma.cardRelation.findMany({ where: { boardId, type: 'blocks' }, select: { fromCardId: true, toCardId: true } });
+  const next = new Map<string, string[]>();
+  for (const e of edges) {
+    if (!next.has(e.fromCardId)) next.set(e.fromCardId, []);
+    next.get(e.fromCardId)!.push(e.toCardId);
+  }
+  const stack = [toCardId];
+  const seen = new Set<string>();
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (id === fromCardId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stack.push(...(next.get(id) ?? []));
+  }
+  return false;
+}
+
+/** "blocks": fromCard must be finished before toCard. "relates": a plain link (stored once). */
+export async function addCardRelationAction(boardId: string, fromCardId: string, toCardId: string, type: 'blocks' | 'relates') {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  if (type !== 'blocks' && type !== 'relates') throw new Error("Invalid link type");
+  if (!isId(fromCardId) || !isId(toCardId) || fromCardId === toCardId) throw new Error("Pick a different card");
+  const cards = await prisma.card.findMany({ where: { id: { in: [fromCardId, toCardId] }, boardId }, select: { id: true, title: true } });
+  if (cards.length !== 2) throw new Error("Both cards must be on this board");
+
+  const existing = await prisma.cardRelation.findFirst({
+    where: {
+      boardId,
+      OR: [
+        { fromCardId, toCardId },
+        { fromCardId: toCardId, toCardId: fromCardId, type: 'relates' },
+      ],
+    },
+  });
+  if (existing) throw new Error("These cards are already linked");
+  if (type === 'blocks' && await wouldCreateCycle(boardId, fromCardId, toCardId)) {
+    throw new Error("That would make the cards block each other");
+  }
+  const relation = await prisma.cardRelation.create({ data: { boardId, fromCardId, toCardId, type } });
+  await logActivity(boardId, user.id, 'card_linked', { type, from: cards.find((c) => c.id === fromCardId)?.title, to: cards.find((c) => c.id === toCardId)?.title }, toCardId);
+  return { id: relation.id, type, fromCardId, toCardId };
+}
+
+export async function removeCardRelationAction(boardId: string, relationId: string) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  if (!isId(relationId)) throw new Error("Invalid request");
+  await prisma.cardRelation.deleteMany({ where: { id: relationId, boardId } });
+}
+
+// ── Public share link ───────────────────────────────────────────────────────
+
+/** Creates (or replaces) the board's read-only public link. Admins only. */
+export async function createShareLinkAction(boardId: string) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id, 'Admin');
+  const { randomBytes } = await import('node:crypto');
+  const shareToken = randomBytes(18).toString('base64url');
+  await prisma.board.update({ where: { id: boardId }, data: { shareToken } });
+  await logAuditEvent(user.id, 'share_link_created', boardId, { boardId });
+  return shareToken;
+}
+
+export async function revokeShareLinkAction(boardId: string) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id, 'Admin');
+  await prisma.board.update({ where: { id: boardId }, data: { shareToken: null } });
+  await logAuditEvent(user.id, 'share_link_revoked', boardId, { boardId });
+}
+
+/** The current link token for admins (members don't see it). */
+export async function getShareLinkAction(boardId: string) {
+  const user = await getAuthUser();
+  const member = await prisma.member.findUnique({ where: { boardId_userId: { boardId, userId: user.id } } });
+  if (member?.role !== 'Admin') return null;
+  const board = await prisma.board.findUnique({ where: { id: boardId }, select: { shareToken: true } });
+  return board?.shareToken ?? null;
+}
+
+// ── Time tracking ───────────────────────────────────────────────────────────
+
+const timeEntrySelect = {
+  id: true, startedAt: true, endedAt: true, minutes: true, note: true, userId: true,
+  user: { select: { name: true, username: true } },
+} as const;
+
+async function cardOnBoard(boardId: string, cardId: string) {
+  const card = isId(cardId) ? await prisma.card.findUnique({ where: { id: cardId }, select: { id: true, boardId: true } }) : null;
+  if (card?.boardId !== boardId) throw new Error("Unauthorized");
+  return card;
+}
+
+/** Recomputes the card's logged total from its finished entries. */
+async function refreshTimeSpent(cardId: string) {
+  const sum = await prisma.timeEntry.aggregate({ where: { cardId, endedAt: { not: null } }, _sum: { minutes: true } });
+  const total = Math.min(sum._sum.minutes ?? 0, 2_000_000_000);
+  await prisma.card.update({ where: { id: cardId }, data: { timeSpentMinutes: total } });
+  return total;
+}
+
+function shapeEntry(e: { id: string; startedAt: Date; endedAt: Date | null; minutes: number; note: string; userId: string; user: { name: string | null; username: string | null } }) {
+  return { ...e, startedAt: e.startedAt.toISOString(), endedAt: e.endedAt?.toISOString() ?? null };
+}
+
+export async function getTimeEntriesAction(boardId: string, cardId: string) {
+  const user = await getAuthUser();
+  const member = await prisma.member.findUnique({ where: { boardId_userId: { boardId, userId: user.id } } });
+  if (!member) throw new Error("Unauthorized");
+  await cardOnBoard(boardId, cardId);
+  const entries = await prisma.timeEntry.findMany({ where: { cardId }, orderBy: { startedAt: 'desc' }, take: 200, select: timeEntrySelect });
+  return entries.map(shapeEntry);
+}
+
+/** Starts a timer on the card. Any timer the user has running elsewhere is stopped first. */
+export async function startTimerAction(boardId: string, cardId: string) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  await cardOnBoard(boardId, cardId);
+  const running = await prisma.timeEntry.findMany({ where: { userId: user.id, endedAt: null } });
+  for (const entry of running) {
+    const ended = new Date();
+    await prisma.timeEntry.update({
+      where: { id: entry.id },
+      data: { endedAt: ended, minutes: Math.max(1, Math.round((ended.getTime() - entry.startedAt.getTime()) / 60000)) },
+    });
+    await refreshTimeSpent(entry.cardId);
+  }
+  const entry = await prisma.timeEntry.create({ data: { cardId, userId: user.id, startedAt: new Date() }, select: timeEntrySelect });
+  return shapeEntry(entry);
+}
+
+export async function stopTimerAction(boardId: string, entryId: string) {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  const entry = isId(entryId) ? await prisma.timeEntry.findUnique({ where: { id: entryId }, include: { card: { select: { boardId: true } } } }) : null;
+  if (!entry || entry.userId !== user.id || entry.card.boardId !== boardId) throw new Error("Unauthorized");
+  if (entry.endedAt) return { total: await refreshTimeSpent(entry.cardId) };
+  const ended = new Date();
+  // Timers left running for days are capped at 12 hours; edit the entry if it was really longer
+  const minutes = Math.min(12 * 60, Math.max(1, Math.round((ended.getTime() - entry.startedAt.getTime()) / 60000)));
+  await prisma.timeEntry.update({ where: { id: entryId }, data: { endedAt: ended, minutes } });
+  return { total: await refreshTimeSpent(entry.cardId) };
+}
+
+/** Logs time after the fact ("1h 30m on this yesterday"). */
+export async function addTimeEntryAction(boardId: string, cardId: string, minutes: number, note: string = '') {
+  const user = await getAuthUser();
+  await verifyBoardAccess(boardId, user.id);
+  await cardOnBoard(boardId, cardId);
+  const clean = cleanMinutes(minutes);
+  if (clean < 1) throw new Error("Enter at least one minute");
+  const ended = new Date();
+  await prisma.timeEntry.create({
+    data: { cardId, userId: user.id, startedAt: new Date(ended.getTime() - clean * 60000), endedAt: ended, minutes: clean, note: cleanString(note, 200).trim() },
+  });
+  return { total: await refreshTimeSpent(cardId) };
+}
+
+export async function deleteTimeEntryAction(boardId: string, entryId: string) {
+  const user = await getAuthUser();
+  const member = await verifyBoardAccess(boardId, user.id);
+  const entry = isId(entryId) ? await prisma.timeEntry.findUnique({ where: { id: entryId }, include: { card: { select: { boardId: true } } } }) : null;
+  if (!entry || entry.card.boardId !== boardId) throw new Error("Unauthorized");
+  // Your own entries, or anyone's if you are a board admin
+  if (entry.userId !== user.id && member.role !== 'Admin') throw new Error("You can only remove your own time");
+  await prisma.timeEntry.delete({ where: { id: entryId } });
+  return { total: await refreshTimeSpent(entry.cardId) };
+}
+
+// ── Import ──────────────────────────────────────────────────────────────────
+
+function withFreshIds(list: unknown): Record<string, unknown>[] {
+  return Array.isArray(list)
+    ? list.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object').slice(0, 200).map((x) => ({ ...x, id: crypto.randomUUID() }))
+    : [];
+}
+
+/**
+ * Creates a new board from an already-parsed import (see utils/importExport.ts).
+ * The shape is checked again here: the browser's parsing is a convenience, not a guarantee.
+ */
+export async function importBoardAction(payload: unknown, workspaceId?: string | null) {
+  const user = await getAuthUser();
+  const { IMPORT_LIMITS } = await import('@/utils/importExport');
+  await enforce(`import:${user.id}`, { limit: 20, windowMs: 60 * 60 * 1000 }, "Too many imports. Please try again later.");
+  if (!payload || typeof payload !== 'object') throw new Error("Nothing to import");
+  const raw = payload as { title?: unknown; columns?: unknown };
+  const columnsIn = Array.isArray(raw.columns) ? raw.columns.slice(0, IMPORT_LIMITS.columns) : [];
+  if (columnsIn.length === 0) throw new Error("The file has no columns to import");
+
+  let total = 0;
+  const columns = columnsIn.map((c, idx) => {
+    const col = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
+    const cardsIn = Array.isArray(col.cards) ? col.cards.slice(0, IMPORT_LIMITS.cardsPerColumn) : [];
+    const cards = [];
+    for (const cr of cardsIn) {
+      if (total >= IMPORT_LIMITS.totalCards) break;
+      const card = (cr && typeof cr === 'object' ? cr : {}) as Record<string, unknown>;
+      const title = cleanString(card.title, MAX_CARD_TITLE).trim();
+      if (!title) continue;
+      let due: Date | null = null, start: Date | null = null;
+      try { due = parseOptionalDate(card.dueDate); } catch { /* skip bad date */ }
+      try { start = parseOptionalDate(card.startDate); } catch { /* skip bad date */ }
+      cards.push({
+        title,
+        description: cleanString(card.description, MAX_DESCRIPTION),
+        priority: typeof card.priority === 'string' && PRIORITIES.includes(card.priority) ? card.priority : 'none',
+        dueDate: due,
+        startDate: start,
+        completedAt: card.completed === true ? new Date() : null,
+        labels: cleanLabels(withFreshIds(card.labels)) as Prisma.InputJsonValue,
+        checklist: cleanChecklist(withFreshIds(card.checklist)) as Prisma.InputJsonValue,
+        order: cards.length,
+      });
+      total++;
+    }
+    return {
+      title: cleanString(col.title, 100).trim() || 'Untitled',
+      color: typeof col.color === 'string' && isHexColor(col.color) ? col.color : '#0052CC',
+      order: idx,
+      cards,
+    };
+  });
+
+  const title = cleanString(raw.title, 200).trim() || 'Imported board';
+  const board = await createBoardAction(title, columns.map((c) => ({ title: c.title, color: c.color })), workspaceId);
+  const created = [...board.columns].sort((a, b) => a.order - b.order);
+  const rows = columns.flatMap((col, i) => col.cards.map((card) => ({ ...card, boardId: board.id, columnId: created[i].id })));
+  for (let i = 0; i < rows.length; i += 500) {
+    await prisma.card.createMany({ data: rows.slice(i, i + 500) });
+  }
+  await logActivity(board.id, user.id, 'board_imported', { cards: rows.length });
+  revalidatePath('/');
+  return { slug: board.slug, id: board.id, cards: rows.length };
 }

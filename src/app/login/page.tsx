@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { signIn } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
+import Image from 'next/image';
 import { Eye, EyeOff, LayoutTemplate, Users, CheckCircle2, Navigation } from 'lucide-react';
 import styles from './page.module.css';
 
@@ -54,7 +55,7 @@ export default function Login() {
           router.refresh();
         }
       }
-    } catch (error) {
+    } catch {
       setErrorMessage('An unexpected error occurred.');
       setStatus('error');
     }
@@ -66,8 +67,8 @@ export default function Login() {
       {/* ─── LEFT SIDE - BRANDING ─── */}
       <div className={styles.brandingSection}>
         <div className={styles.brandingHeader}>
-          <img src="/Kordit_Logo.svg" alt="Kordit" width={36} height={36} className={styles.logoLight} />
-          <img src="/Kordit_White_Tile_Dark_Mode.svg" alt="Kordit" width={36} height={36} className={styles.logoDark} />
+          <Image src="/Kordit_Logo.svg" alt="Kordit" width={36} height={36} className={styles.logoLight} />
+          <Image src="/Kordit_White_Tile_Dark_Mode.svg" alt="Kordit" width={36} height={36} className={styles.logoDark} />
           <span className={styles.brandingLogoText}>Kordit</span>
         </div>
         
@@ -102,7 +103,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Review design system updates</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#DBEAFE', color: '#1E40AF' }}>Design</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=1" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=1" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
 
@@ -110,7 +111,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Collect feedback on landing page</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#E0E7FF', color: '#4338CA' }}>Marketing</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=2" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=2" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
 
@@ -118,7 +119,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Onboard new team member</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#D1FAE5', color: '#065F46' }}>HR</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=3" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=3" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
               </div>
@@ -136,7 +137,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Build user dashboard</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#E0F2FE', color: '#0369A1' }}>Engineering</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=4" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=4" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
 
@@ -145,7 +146,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Review API integration</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#EDE9FE', color: '#5B21B6' }}>Engineering</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=5" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=5" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                   <Navigation className={styles.dragCursor} size={22} color="#172B4D" style={{ transform: 'rotate(-45deg)', fill: '#172B4D' }} />
                 </div>
@@ -157,7 +158,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Prepare release notes</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#FEF3C7', color: '#92400E' }}>Product</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=6" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=6" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
               </div>
@@ -175,7 +176,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Update documentation</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#D1FAE5', color: '#065F46' }}>Docs</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=7" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=7" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
 
@@ -183,7 +184,7 @@ export default function Login() {
                   <div className={styles.mockCardTitle}>Fix notification bug</div>
                   <div className={styles.mockCardFooter}>
                     <div className={styles.mockTag} style={{ background: '#FCE7F3', color: '#9D174D' }}>Engineering</div>
-                    <div className={styles.mockAvatar}><img src="https://i.pravatar.cc/100?img=8" alt="avatar" /></div>
+                    <div className={styles.mockAvatar}><Image src="https://i.pravatar.cc/100?img=8" alt="avatar" width={22} height={22} unoptimized /></div>
                   </div>
                 </div>
               </div>
@@ -199,8 +200,8 @@ export default function Login() {
         <div className={styles.card}>
           <div className={styles.loginHeader}>
             <div className={styles.mobileLogo}>
-              <img src="/Kordit_Logo.svg" alt="Kordit" width={44} height={44} className={styles.logoLight} />
-              <img src="/Kordit_White_Tile_Dark_Mode.svg" alt="Kordit" width={44} height={44} className={styles.logoDark} />
+              <Image src="/Kordit_Logo.svg" alt="Kordit" width={44} height={44} className={styles.logoLight} />
+              <Image src="/Kordit_White_Tile_Dark_Mode.svg" alt="Kordit" width={44} height={44} className={styles.logoDark} />
             </div>
             <h2>Welcome back</h2>
             <p>Log in to manage your boards, tasks, and workflows.</p>

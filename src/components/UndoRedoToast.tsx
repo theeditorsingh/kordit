@@ -11,11 +11,16 @@ interface Props {
 }
 
 export default function UndoRedoToast({ message, kind = 'info', action, onDismiss }: Props) {
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(!!message);
+  // A new message shows the toast again (adjusted during render, not in an effect)
+  const [shownMessage, setShownMessage] = useState(message);
+  if (message !== shownMessage) {
+    setShownMessage(message);
+    setVisible(!!message);
+  }
 
   useEffect(() => {
     if (message) {
-      setVisible(true);
       const t = setTimeout(() => {
         setVisible(false);
         setTimeout(onDismiss, 300);

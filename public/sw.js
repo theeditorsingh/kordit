@@ -1,165 +1,141 @@
-// Kordit Service Worker v3.0
-const CACHE_NAME = 'kordit-v3';
-const STATIC_ASSETS = [
-  '/',
-  '/manifest.json',
-];
+// Kordit service worker v4
+//
+// - Pages: network first. The last good copy of each page is kept, so boards
+//   you opened before still load offline; pages never opened show /offline.html.
+// - /api/boards: network first with a saved copy for offline use.
+// - Other API calls and changes always go to the network (no replay queue:
+//   replaying old requests later could overwrite newer work).
+// - Static files (/_next/static, icons): cache first; they are content-hashed.
+// - Saved pages and data hold account data, so they are deleted when the app
+//   lands on /login (sign-out or an expired session) or when asked to.
 
-// IndexedDB for offline mutation queue
-const DB_NAME = 'kordit-offline';
-const STORE_NAME = 'mutation-queue';
+const VERSION = 'v4';
+const STATIC_CACHE = `kordit-static-${VERSION}`;
+const PAGE_CACHE = `kordit-pages-${VERSION}`;
+const DATA_CACHE = `kordit-data-${VERSION}`;
+const OFFLINE_URL = '/offline.html';
+const PRECACHE = [OFFLINE_URL, '/manifest.json', '/icon-192.png'];
+const MAX_PAGES = 40;
 
-function openDB() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = (e) => {
-      e.target.result.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
-    };
-    req.onsuccess = (e) => resolve(e.target.result);
-    req.onerror = reject;
-  });
-}
-
-async function queueMutation(data) {
-  const db = await openDB();
-  const tx = db.transaction(STORE_NAME, 'readwrite');
-  tx.objectStore(STORE_NAME).add({ ...data, timestamp: Date.now() });
-}
-
-async function flushMutationQueue() {
-  const db = await openDB();
-  const tx = db.transaction(STORE_NAME, 'readwrite');
-  const store = tx.objectStore(STORE_NAME);
-  const all = await new Promise((resolve) => {
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result);
-  });
-
-  for (const mutation of all) {
-    try {
-      const res = await fetch(mutation.url, {
-        method: mutation.method,
-        headers: mutation.headers,
-        body: mutation.body,
-      });
-      if (res.ok) {
-        store.delete(mutation.id);
-      }
-    } catch (e) {
-      // Still offline, keep in queue
-    }
-  }
-}
-
-// Install: cache static assets
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
-  );
+  event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(PRECACHE)));
   self.skipWaiting();
 });
 
-// Activate: clean old caches
 self.addEventListener('activate', (event) => {
+  const keep = new Set([STATIC_CACHE, PAGE_CACHE, DATA_CACHE]);
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
-// Fetch strategy:
-// - API routes: Network first, fallback to cache
-// - Static assets: Cache first, fallback to network
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
+function clearUserData() {
+  return Promise.all([caches.delete(PAGE_CACHE), caches.delete(DATA_CACHE)]);
+}
 
-  // Skip non-GET for caching, but handle offline POST mutations
-  if (event.request.method !== 'GET') {
-    if (!navigator.onLine && url.pathname.startsWith('/api/')) {
-      event.respondWith(
-        (async () => {
-          try {
-            return await fetch(event.request.clone());
-          } catch {
-            // Queue the mutation for later
-            const body = await event.request.text();
-            await queueMutation({
-              url: event.request.url,
-              method: event.request.method,
-              headers: Object.fromEntries(event.request.headers.entries()),
-              body,
-            });
-            return new Response(JSON.stringify({ queued: true }), {
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-        })()
-      );
+async function trimCache(name, max) {
+  const cache = await caches.open(name);
+  const keys = await cache.keys();
+  for (let i = 0; i < keys.length - max; i++) await cache.delete(keys[i]);
+}
+
+function isCacheable(res) {
+  return res && res.ok && res.type === 'basic' && !res.redirected;
+}
+
+async function handleNavigation(request) {
+  const url = new URL(request.url);
+  try {
+    const res = await fetch(request);
+    const landedOnLogin = new URL(res.url || request.url).pathname.startsWith('/login');
+    if (landedOnLogin || url.pathname.startsWith('/login')) {
+      await clearUserData();
+    } else if (isCacheable(res) && !url.pathname.startsWith('/share/')) {
+      const copy = res.clone();
+      caches.open(PAGE_CACHE)
+        .then((cache) => cache.put(url.pathname + url.search, copy))
+        .then(() => trimCache(PAGE_CACHE, MAX_PAGES));
     }
+    return res;
+  } catch {
+    const cache = await caches.open(PAGE_CACHE);
+    const cached = (await cache.match(url.pathname + url.search)) || (await cache.match(url.pathname));
+    return cached || (await caches.match(OFFLINE_URL)) || Response.error();
+  }
+}
+
+async function networkFirstData(request) {
+  try {
+    const res = await fetch(request);
+    if (isCacheable(res)) {
+      const copy = res.clone();
+      caches.open(DATA_CACHE).then((cache) => cache.put(request, copy));
+    }
+    return res;
+  } catch {
+    const cached = await caches.match(request, { cacheName: DATA_CACHE });
+    return cached || new Response(JSON.stringify({ error: 'offline' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+  }
+}
+
+async function cacheFirstStatic(request) {
+  const cached = await caches.match(request, { cacheName: STATIC_CACHE });
+  if (cached) return cached;
+  const res = await fetch(request);
+  if (isCacheable(res)) {
+    const copy = res.clone();
+    caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy));
+  }
+  return res;
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (request.mode === 'navigate') {
+    event.respondWith(handleNavigation(request));
     return;
   }
 
-  // Network first for API routes
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(event.request).catch(() => caches.match(event.request))
-    );
+  if (url.pathname === '/api/boards') {
+    event.respondWith(networkFirstData(request));
     return;
   }
 
-  // Cache first for static assets (_next/static, fonts, etc.)
+  // Everything else under /api (auth, attachments, search…) is never cached
+  if (url.pathname.startsWith('/api/')) return;
+
   if (
-    url.pathname.startsWith('/_next/static') ||
-    url.pathname.startsWith('/fonts') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.ico')
+    url.pathname.startsWith('/_next/static/') ||
+    url.pathname.startsWith('/fonts/') ||
+    /\.(svg|png|ico|webp|woff2?)$/.test(url.pathname)
   ) {
-    event.respondWith(
-      caches.match(event.request).then((cached) => cached || fetch(event.request).then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        return res;
-      }))
-    );
-    return;
-  }
-
-  // Default: network first
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
-});
-
-// Sync queued mutations when back online
-self.addEventListener('sync', (event) => {
-  if (event.tag === 'sync-mutations') {
-    event.waitUntil(flushMutationQueue());
+    event.respondWith(cacheFirstStatic(request));
   }
 });
 
-// Message handler: manual flush trigger
 self.addEventListener('message', (event) => {
-  if (event.data === 'FLUSH_QUEUE') {
-    flushMutationQueue();
-  }
+  if (event.data === 'CLEAR_USER_DATA') event.waitUntil(clearUserData());
 });
 
-// Notification click: focus the app window
+// Notification click: focus an open window (on the notification's link if it has one)
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      // Focus existing tab if any
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
+          if (target !== '/' && 'navigate' in client) client.navigate(target).catch(() => {});
           return client.focus();
         }
       }
-      // Otherwise open new tab
-      return clients.openWindow('/');
+      return self.clients.openWindow(target);
     })
   );
 });

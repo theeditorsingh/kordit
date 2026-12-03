@@ -1,6 +1,6 @@
 'use client';
 import React, { createContext, useContext, useEffect, useReducer, useRef, useCallback, useState } from 'react';
-import { AppState, Board, Card, Column, Member, Workspace } from '@/types';
+import { AppState, Board, Card, CardRelation, Column, CustomFieldDef, Member, Workspace } from '@/types';
 import {
   createBoardAction, createCardAction, createColumnAction, moveCardAction,
   deleteCardAction, bulkDeleteCardsAction, bulkMoveCardsAction, bulkCopyCardsAction,
@@ -44,6 +44,8 @@ type Action =
   | { type: 'MOVE_COLUMN'; boardId: string; sourceIndex: number; destIndex: number }
   | { type: 'ADD_CARD'; boardId: string; columnId: string; card: Card }
   | { type: 'UPDATE_CARD'; boardId: string; card: Card }
+  /** Display-only change already saved on the server (not an undo step) */
+  | { type: 'PATCH_CARD_LOCAL'; boardId: string; cardId: string; patch: Partial<Card> }
   | { type: 'DELETE_CARD'; boardId: string; columnId: string; cardId: string }
   | { type: 'MOVE_CARD'; boardId: string; sourceColId: string; destColId: string; sourceIndex: number; destIndex: number; completedAt?: string }
   | { type: 'ADD_MEMBER'; boardId: string; member: Member }
@@ -225,6 +227,15 @@ function boardReducer(state: AppState, action: Action): AppState {
         boards: state.boards.map((b) =>
           b.id === action.boardId ? { ...b, cards: { ...b.cards, [action.card.id]: action.card } } : b
         ),
+      };
+
+    case 'PATCH_CARD_LOCAL':
+      return {
+        ...state,
+        boards: state.boards.map((b) => {
+          const existing = b.id === action.boardId ? b.cards[action.cardId] : undefined;
+          return existing ? { ...b, cards: { ...b.cards, [action.cardId]: { ...existing, ...action.patch } } } : b;
+        }),
       };
 
     case 'DELETE_CARD':
@@ -502,35 +513,89 @@ interface BoardContextType {
   canRedo: boolean;
   /** Show a short error message at the bottom of the screen */
   notifyError: (message: string) => void;
+  /** Show a short confirmation message at the bottom of the screen */
+  notifyInfo: (message: string) => void;
+  /** Reload boards from the server (after changes made outside the reducer) */
+  syncNow: () => Promise<void>;
 }
 
 const BoardContext = createContext<BoardContextType | null>(null);
 
-function formatPrismaBoards(prismaBoards: any[]): Board[] {
+/** A date as it arrives: a Date from the server render, an ISO string from /api/boards */
+type DateLike = Date | string;
+
+/** A card row as loadBoardsForUser / /api/boards send it */
+export interface ServerCard {
+  id: string;
+  columnId: string;
+  title: string;
+  description?: string | null;
+  priority?: string | null;
+  dueDate?: DateLike | null;
+  startDate?: DateLike | null;
+  reminderAt?: DateLike | null;
+  completedAt?: DateLike | null;
+  createdAt: DateLike;
+  labels?: unknown;
+  checklist?: unknown;
+  assigneeIds?: unknown;
+  coverImage?: string | null;
+  coverColor?: string | null;
+  recurrence?: string | null;
+  estimateMinutes?: number | null;
+  timeSpentMinutes?: number | null;
+  customFields?: unknown;
+  _count?: { attachments?: number };
+}
+
+/** A board as loadBoardsForUser / /api/boards send it */
+export interface ServerBoard {
+  id: string;
+  title: string;
+  slug: string;
+  color: string;
+  visibility?: string | null;
+  owner?: { username?: string | null } | null;
+  background?: string | null;
+  backgroundType?: string | null;
+  labelColors?: unknown;
+  isArchived?: boolean;
+  isFavorite?: boolean;
+  workspaceId?: string | null;
+  createdAt?: DateLike | null;
+  columns: { id: string; title: string; color: string; icon?: string | null; wipLimit?: number | null; settings?: unknown }[];
+  cards: ServerCard[];
+  members: { userId: string; role?: string | null; user?: { name?: string | null; username?: string | null } | null }[];
+  customFields?: { id: string; name: string; type: string; options?: unknown }[];
+  cardRelations?: { id: string; type: string; fromCardId: string; toCardId: string }[];
+}
+
+function formatPrismaBoards(prismaBoards: ServerBoard[]): Board[] {
   return prismaBoards.map(pb => {
     const cardsObj: Record<string, Card> = {};
     const columnCardIds: Record<string, string[]> = {};
 
-    pb.columns.forEach((col: any) => {
+    pb.columns.forEach((col) => {
       columnCardIds[col.id] = [];
     });
 
-    pb.cards.forEach((card: any) => {
+    pb.cards.forEach((card) => {
       cardsObj[card.id] = {
         id: card.id,
         title: card.title,
         description: card.description || '',
-        priority: card.priority as any,
+        priority: (card.priority || 'none') as Card['priority'],
         dueDate: card.dueDate ? new Date(card.dueDate).toISOString() : null,
         labels: Array.isArray(card.labels) ? card.labels : [],
         checklist: Array.isArray(card.checklist) ? card.checklist : [],
-        assigneeIds: Array.isArray(card.assigneeIds) ? card.assigneeIds : [],
+        assigneeIds: Array.isArray(card.assigneeIds) ? card.assigneeIds.filter((id): id is string => typeof id === 'string') : [],
         createdAt: new Date(card.createdAt).toISOString(),
         coverImage: card.coverImage || '',
         coverColor: card.coverColor || '',
 
         reminderAt: card.reminderAt ? new Date(card.reminderAt).toISOString() : null,
         completedAt: card.completedAt ? new Date(card.completedAt).toISOString() : null,
+        ...cardExtras(card),
       };
 
       if (columnCardIds[card.columnId]) {
@@ -543,42 +608,70 @@ function formatPrismaBoards(prismaBoards: any[]): Board[] {
       title: pb.title,
       slug: pb.slug,
       color: pb.color,
-      visibility: pb.visibility as any,
-      ownerUsername: pb.owner?.username ?? null,
+      visibility: (pb.visibility || 'Workspace') as Board['visibility'],
+      ownerUsername: pb.owner?.username ?? undefined,
       background: pb.background || '',
-      backgroundType: pb.backgroundType || 'color',
-      labelColors: Array.isArray(pb.labelColors) ? pb.labelColors : [],
+      backgroundType: (pb.backgroundType || 'color') as Board['backgroundType'],
+      labelColors: Array.isArray(pb.labelColors) ? pb.labelColors.filter((c): c is string => typeof c === 'string') : [],
       isArchived: pb.isArchived || false,
       isFavorite: pb.isFavorite || false,
       workspaceId: pb.workspaceId ?? null,
-      columns: pb.columns.map((col: any) => ({
+      columns: pb.columns.map((col) => ({
         id: col.id,
         title: col.title,
         color: col.color,
         icon: col.icon || '',
         wipLimit: col.wipLimit || 0,
-        settings: col.settings && typeof col.settings === 'object' ? col.settings : {},
+        settings: (col.settings && typeof col.settings === 'object' ? col.settings : {}) as Column['settings'],
         cardIds: columnCardIds[col.id] || []
       })),
       cards: cardsObj,
-      members: pb.members.map((m: any) => ({
+      members: pb.members.map((m) => ({
         id: m.userId,
         name: m.user?.name || m.user?.username || 'Unknown',
-        role: m.role as any,
+        role: (m.role || 'Member') as Member['role'],
         color: getMemberColor(hashId(String(m.userId))),
         status: 'joined' as const,
       })),
+      customFields: Array.isArray(pb.customFields)
+        ? pb.customFields.map((f) => ({
+            id: f.id, name: f.name, type: f.type as CustomFieldDef['type'],
+            options: (Array.isArray(f.options) ? f.options : []) as CustomFieldDef['options'],
+          }))
+        : [],
+      relations: Array.isArray(pb.cardRelations)
+        ? pb.cardRelations.map((r) => ({ id: r.id, type: r.type as CardRelation['type'], fromCardId: r.fromCardId, toCardId: r.toCardId }))
+        : [],
       createdAt: pb.createdAt ? new Date(pb.createdAt).toISOString() : new Date().toISOString()
     };
   });
 }
 
-export function BoardProvider({ children, initialBoards = [] }: { children: React.ReactNode, initialBoards?: any[] }) {
+/** The newer card fields, from a card row (server shape) */
+function cardExtras(card: ServerCard): Pick<Card, 'startDate' | 'recurrence' | 'estimateMinutes' | 'timeSpentMinutes' | 'customFields' | 'attachmentCount'> {
+  return {
+    attachmentCount: card._count?.attachments ?? 0,
+    startDate: card.startDate ? new Date(card.startDate).toISOString() : null,
+    recurrence: (card.recurrence || '') as Card['recurrence'],
+    estimateMinutes: card.estimateMinutes || 0,
+    timeSpentMinutes: card.timeSpentMinutes || 0,
+    customFields: (card.customFields && typeof card.customFields === 'object' && !Array.isArray(card.customFields)
+      ? card.customFields : {}) as Card['customFields'],
+  };
+}
+
+/** The browser's offset from UTC, sent with changes that may complete a repeating card */
+function tzOffset() {
+  return new Date().getTimezoneOffset();
+}
+
+export function BoardProvider({ children, initialBoards = [] }: { children: React.ReactNode, initialBoards?: ServerBoard[] }) {
   const router = useRouter();
   const { data: session } = useSession();
   const [toast, setToast] = useState<{ message: string; kind: 'info' | 'error'; action?: { label: string; onClick: () => void } } | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
   const notifyError = useCallback((message: string) => setToast({ message, kind: 'error' }), []);
+  const notifyInfo = useCallback((message: string) => setToast({ message, kind: 'info' }), []);
 
   const [full, dispatch] = useReducer(reducer, undefined, () => ({
     present: {
@@ -692,6 +785,8 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
         listen('Card', scoped ? `boardId=in.(${idList})` : null, true);
         listen('Column', scoped ? `boardId=in.(${idList})` : null, true);
         listen('Board', scoped ? `id=in.(${idList})` : null, true);
+        listen('CustomField', scoped ? `boardId=in.(${idList})` : null, true);
+        listen('CardRelation', scoped ? `boardId=in.(${idList})` : null, true);
         if (scoped) listen('Member', `boardId=in.(${idList})`, false);
       }
       // Being added to (or removed from) a board, including ones not loaded yet
@@ -714,6 +809,12 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
 
     return cleanup;
   }, [session?.user?.id, fetchAndSync, boardIdsKey]);
+
+  // Reload from the server once the post-mutation cooldown has passed (for changes the
+  // server makes on its own, like the next copy of a repeating card)
+  const syncSoon = useCallback(() => {
+    setTimeout(() => { fetchAndSync(); }, SYNC_COOLDOWN_MS + 300);
+  }, [fetchAndSync]);
 
   // Tell the user a change did not save, then reload from the server once the
   // post-mutation cooldown has passed so the screen stops showing the unsaved change.
@@ -866,6 +967,11 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
 
       reminderAt: null,
       completedAt: null,
+      startDate: null,
+      recurrence: '',
+      estimateMinutes: 0,
+      timeSpentMinutes: 0,
+      customFields: {},
     };
     dispatch({ type: 'ADD_CARD', boardId, columnId, card: tempCard });
 
@@ -878,17 +984,18 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
         id: realCard.id,
         title: realCard.title,
         description: realCard.description || '',
-        priority: realCard.priority as any,
-        labels: (Array.isArray(realCard.labels) ? realCard.labels : []) as any,
-        checklist: (Array.isArray(realCard.checklist) ? realCard.checklist : []) as any,
+        priority: realCard.priority as Card['priority'],
+        labels: (Array.isArray(realCard.labels) ? realCard.labels : []) as unknown as Card['labels'],
+        checklist: (Array.isArray(realCard.checklist) ? realCard.checklist : []) as unknown as Card['checklist'],
         dueDate: realCard.dueDate ? new Date(realCard.dueDate).toISOString() : null,
-        assigneeIds: (Array.isArray(realCard.assigneeIds) ? realCard.assigneeIds : []) as any,
+        assigneeIds: Array.isArray(realCard.assigneeIds) ? realCard.assigneeIds.filter((id): id is string => typeof id === 'string') : [],
         createdAt: new Date(realCard.createdAt).toISOString(),
         coverImage: realCard.coverImage || '',
         coverColor: realCard.coverColor || '',
 
-        reminderAt: (realCard as any).reminderAt ? new Date((realCard as any).reminderAt).toISOString() : null,
+        reminderAt: realCard.reminderAt ? new Date(realCard.reminderAt).toISOString() : null,
         completedAt: null,
+        ...cardExtras(realCard),
       };
 
       dispatch({ type: 'REPLACE_CARD_ID', boardId, columnId, oldId: tempId, newCard: formattedCard });
@@ -924,9 +1031,11 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
     const destSettings = state.boards.find((b) => b.id === boardId)?.columns.find((c) => c.id === destColId)?.settings;
     const completedAt = sourceColId !== destColId && destSettings?.autoComplete ? new Date().toISOString() : undefined;
     dispatch({ type: 'MOVE_CARD', boardId, sourceColId, destColId, sourceIndex, destIndex, completedAt });
+    const repeats = !!completedAt && !!state.boards.find((b) => b.id === boardId)?.cards[cardId]?.recurrence;
     pendingOpsRef.current += 1;
     try {
-      await moveCardAction(cardId, sourceColId, destColId, destIndex);
+      await moveCardAction(cardId, sourceColId, destColId, destIndex, tzOffset());
+      if (repeats) syncSoon();
     } catch (e) {
       reportFailure("Couldn't move the card.", e);
       fetchAndSync();
@@ -967,10 +1076,11 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
   }
 
   async function handleUpdateCard(boardId: string, card: Card, patch?: Partial<Card>) {
+    const previous = state.boards.find((b) => b.id === boardId)?.cards[card.id];
     dispatch({ type: 'UPDATE_CARD', boardId, card });
     pendingOpsRef.current += 1;
     try {
-      await updateCardAction(boardId, card.id, patch ?? {
+      const sent: Partial<Card> = patch ?? {
         title: card.title,
         description: card.description,
         priority: card.priority,
@@ -983,7 +1093,16 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
 
         reminderAt: card.reminderAt,
         completedAt: card.completedAt,
-      });
+        startDate: card.startDate,
+        recurrence: card.recurrence,
+        estimateMinutes: card.estimateMinutes,
+        customFields: card.customFields,
+      };
+      // timeSpentMinutes is kept by the server from time entries; never sent
+      delete (sent as Record<string, unknown>).timeSpentMinutes;
+      await updateCardAction(boardId, card.id, sent, tzOffset());
+      // Completing a repeating card makes the next one on the server: fetch it once things settle
+      if (card.completedAt && !previous?.completedAt && card.recurrence) syncSoon();
       return true;
     } catch (e) {
       reportFailure("Couldn't save the card.", e);
@@ -1128,7 +1247,8 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
     dispatch({ type: 'BULK_MOVE', boardId, cardIds, targetColId, completedAt: targetSettings?.autoComplete ? new Date().toISOString() : undefined });
     pendingOpsRef.current += 1;
     try {
-      await bulkMoveCardsAction(boardId, cardIds, targetColId);
+      await bulkMoveCardsAction(boardId, cardIds, targetColId, tzOffset());
+      if (targetSettings?.autoComplete) syncSoon();
     } catch (e) {
       reportFailure("Couldn't move the selected cards.", e);
       fetchAndSync();
@@ -1202,7 +1322,8 @@ export function BoardProvider({ children, initialBoards = [] }: { children: Reac
       saveBoardAsTemplate: handleSaveBoardAsTemplate,
       addMember, removeMember, setActiveBoardId,
       toggleCardSelection, clearSelection, bulkDelete, bulkMove, bulkCopy,
-      undo, redo, canUndo, canRedo, notifyError,
+      undo, redo, canUndo, canRedo, notifyError, notifyInfo,
+      syncNow: async () => { lastOpFinishedRef.current = 0; await fetchAndSync(); },
     }}>
       {children}
       <UndoRedoToast message={toast?.message ?? null} kind={toast?.kind} action={toast?.action} onDismiss={dismissToast} />

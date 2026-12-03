@@ -145,6 +145,26 @@
   color: var(--text-muted);
 }
 
+/* Attachments count, time logged */
+.metaBadge {
+  display: flex; align-items: center; gap: 3px;
+  font-size: 11px; font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.metaOver { color: #DE350B; }
+
+/* Waiting on an unfinished card (dependencies) */
+.blockedTag {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 600;
+  color: #BF2600;
+  background: rgba(222, 53, 11, 0.1);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+[data-theme="dark"] .blockedTag { color: #FF8F73; background: rgba(255, 86, 48, 0.16); }
+
 
 .avatars { display: flex; align-items: center; }
 

@@ -1,0 +1,351 @@
+.wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-base);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-wrap: wrap;
+}
+
+.zoom {
+  display: inline-flex;
+  background: var(--bg-overlay);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.zoomBtn {
+  border: none;
+  background: none;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.zoomOn {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(9, 30, 66, 0.15);
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.scroller {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.grid {
+  --name-w: 260px;
+  position: relative;
+  min-height: 100%;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────── */
+
+.headRow {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.nameHead {
+  width: var(--name-w);
+  flex-shrink: 0;
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  align-items: flex-end;
+  padding: 0 12px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.timeHead {
+  flex-shrink: 0;
+}
+
+.monthRow {
+  position: relative;
+  height: 24px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.month {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.month span {
+  position: sticky;
+  left: 268px;
+  padding: 4px 8px;
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.dayRow {
+  display: flex;
+  height: 24px;
+}
+
+.day {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 24px;
+  overflow: hidden;
+}
+
+.weekend {
+  background: var(--bg-elevated);
+}
+
+.weekStart {
+  border-left: 1px solid var(--border-subtle);
+}
+
+/* ── Body ───────────────────────────────────────────────────────────── */
+
+.body {
+  position: relative;
+}
+
+.todayLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #FF5630;
+  opacity: 0.7;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.groupRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: var(--name-w);
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  padding: 8px 12px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.groupDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.groupCount {
+  margin-left: auto;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.row {
+  display: flex;
+  height: 36px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.row:hover .name,
+.row:hover .lane {
+  background: var(--bg-hover);
+}
+
+.name {
+  width: var(--name-w);
+  flex-shrink: 0;
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: var(--bg-surface);
+  border: none;
+  border-right: 1px solid var(--border);
+  padding: 0 12px 0 28px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nameDone {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.blockedIcon {
+  color: #DE350B;
+  flex-shrink: 0;
+}
+
+.lane {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.bar {
+  position: absolute;
+  top: 7px;
+  height: 22px;
+  border-radius: 6px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  box-shadow: 0 1px 2px rgba(9, 30, 66, 0.25);
+  z-index: 1;
+}
+
+.barReadOnly { cursor: pointer; }
+
+.barDragging {
+  cursor: grabbing;
+  opacity: 0.85;
+  box-shadow: 0 4px 12px rgba(9, 30, 66, 0.3);
+  z-index: 3;
+}
+
+.barBlocked {
+  outline: 2px dashed #DE350B;
+  outline-offset: 1px;
+}
+
+.barLabel {
+  padding: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.handleStart { left: 0; border-radius: 6px 0 0 6px; }
+.handleEnd { right: 0; border-radius: 0 6px 6px 0; }
+.bar:hover .handle { background: rgba(255, 255, 255, 0.35); }
+
+.empty {
+  position: sticky;
+  left: 0;
+  width: min(100vw, 600px);
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.unscheduled {
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  padding: 8px 16px;
+  max-height: 30%;
+  overflow-y: auto;
+}
+
+.unscheduledToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.unscheduledList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.chip {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip:hover { border-color: var(--accent); }
+
+@media (max-width: 768px) {
+  .grid { --name-w: 150px; }
+  .month span { left: 158px; }
+  .hint { display: none; }
+}

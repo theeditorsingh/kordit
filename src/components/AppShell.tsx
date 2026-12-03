@@ -7,6 +7,8 @@ import { useEffect, useState, useSyncExternalStore, type ComponentProps, type Re
 import { usePathname } from 'next/navigation';
 import Sidebar from '@/components/Sidebar';
 import TopNav from '@/components/TopNav';
+import CommandPalette from '@/components/CommandPalette';
+import AppDialogs from '@/components/AppDialogs';
 import { useBoardContext } from '@/context/BoardContext';
 import type { ViewMode } from '@/types';
 
@@ -83,6 +85,8 @@ export default function AppShell({ children, nav, mainClassName, noBoard }: Prop
         <Sidebar isMobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
         <main className={`main-content ${mainClassName ?? ''}`}>{children}</main>
       </div>
+      <CommandPalette />
+      <AppDialogs />
     </div>
   );
 }

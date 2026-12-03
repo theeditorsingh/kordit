@@ -3,14 +3,15 @@ import { useEffect, useState } from 'react';
 import { X, ArrowLeft, ArchiveRestore, Loader2 } from 'lucide-react';
 import { getArchivedBoardsAction, unarchiveBoardAction } from '@/actions/boardActions';
 import styles from './ArchivedBoardsModal.module.css';
-import { Board } from '@/types';
 
 interface Props {
   onClose: () => void;
 }
 
+type ArchivedBoard = Awaited<ReturnType<typeof getArchivedBoardsAction>>[number];
+
 export default function ArchivedBoardsModal({ onClose }: Props) {
-  const [boards, setBoards] = useState<any[]>([]);
+  const [boards, setBoards] = useState<ArchivedBoard[]>([]);
   const [loading, setLoading] = useState(true);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 

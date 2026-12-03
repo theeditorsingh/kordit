@@ -1,13 +1,12 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { Activity } from '@/types';
-import { getInitials } from '@/utils/storage';
 import { supabase } from '@/lib/supabase';
 import EmptyState from './EmptyState';
 import { SkeletonActivityFeed } from './Skeleton';
 import {
   ArrowRight, Plus, Trash2, UserPlus, Edit2, MessageSquare,
-  Layout, Columns, Zap, Clock
+  Layout, Columns, Zap, type LucideIcon
 } from 'lucide-react';
 import styles from './ActivityFeed.module.css';
 
@@ -15,7 +14,7 @@ interface Props {
   boardId: string;
 }
 
-const ACTION_CONFIG: Record<string, { icon: any; verb: string; color: string }> = {
+const ACTION_CONFIG: Record<string, { icon: LucideIcon; verb: string; color: string }> = {
   card_created: { icon: Plus, verb: 'created card', color: '#36B37E' },
   card_moved: { icon: ArrowRight, verb: 'moved card', color: '#0052CC' },
   card_updated: { icon: Edit2, verb: 'updated card', color: '#FF991F' },
@@ -101,7 +100,7 @@ export default function ActivityFeed({ boardId }: Props) {
 
   return (
     <div className={styles.feed}>
-        {activities.map((activity, index) => {
+        {activities.map((activity) => {
           const config = ACTION_CONFIG[activity.action] || { icon: Edit2, verb: activity.action, color: '#8B949E' };
           const Icon = config.icon;
           const details = activity.details || {};
@@ -121,14 +120,14 @@ export default function ActivityFeed({ boardId }: Props) {
               <div className={styles.content}>
                 <span className={styles.userName}>{activity.user?.name || activity.user?.username || 'User'}</span>
                 {' '}{config.verb}{' '}
-                {details.cardTitle && <span className={styles.target}>"{details.cardTitle}"</span>}
-                {details.columnTitle && <span className={styles.target}>"{details.columnTitle}"</span>}
+                {details.cardTitle && <span className={styles.target}>“{details.cardTitle}”</span>}
+                {details.columnTitle && <span className={styles.target}>“{details.columnTitle}”</span>}
                 {details.email && <span className={styles.target}>{details.email}</span>}
                 {details.fromColumn && details.toColumn && (
                   <span className={styles.detail}> from {details.fromColumn} to {details.toColumn}</span>
                 )}
-                {details.boardTitle && <span className={styles.target}>"{details.boardTitle}"</span>}
-                {details.name && <span className={styles.target}>"{details.name}"</span>}
+                {details.boardTitle && <span className={styles.target}>“{details.boardTitle}”</span>}
+                {details.name && <span className={styles.target}>“{details.name}”</span>}
               </div>
               <span className={styles.time}>{timeAgo(activity.createdAt)}</span>
             </div>

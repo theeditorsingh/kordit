@@ -34,7 +34,7 @@ function readCollapsed(): string[] {
 }
 
 export default function Column({ column, board, search, cardFilter, onModalOpenChange }: Props) {
-  const { dispatch, createCard, updateColumn, deleteColumn, updateCard } = useBoardContext();
+  const { createCard, updateColumn, deleteColumn, updateCard } = useBoardContext();
   const [showCompleted, setShowCompleted] = useState(false);
   const [collapsed, setCollapsedState] = useState(() => typeof window !== 'undefined' && readCollapsed().includes(column.id));
 

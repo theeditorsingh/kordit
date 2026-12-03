@@ -1,13 +1,87 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useBoardContext } from '@/context/BoardContext';
-import { X, Link as LinkIcon, ChevronDown } from 'lucide-react';
+import { X, Link as LinkIcon, ChevronDown, Copy, Check } from 'lucide-react';
 import { getInitials } from '@/utils/storage';
+import { createShareLinkAction, getShareLinkAction, revokeShareLinkAction } from '@/actions/boardActions';
+import { useConfirm } from './ConfirmDialog';
 import styles from './ShareModal.module.css';
 
 interface Props {
   onClose: () => void;
+}
+
+/** Read-only public link: anyone with it can view the board without signing in. Admins manage it. */
+function ShareLinkSection({ boardId, isAdmin }: { boardId: string; isAdmin: boolean }) {
+  const confirm = useConfirm();
+  const [token, setToken] = useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let live = true;
+    getShareLinkAction(boardId).then((t) => { if (live) setToken(t); }).catch(() => { if (live) setToken(null); });
+    return () => { live = false; };
+  }, [boardId, isAdmin]);
+
+  const url = token ? `${window.location.origin}/share/${token}` : '';
+
+  async function copy(text: string) {
+    await navigator.clipboard.writeText(text).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  }
+
+  async function create() {
+    setBusy(true); setError('');
+    try {
+      const t = await createShareLinkAction(boardId);
+      setToken(t);
+      await copy(`${window.location.origin}/share/${t}`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not create the link'); }
+    setBusy(false);
+  }
+
+  async function revoke() {
+    if (!(await confirm('Anyone using the current link will lose access. You can create a new link later.', { title: 'Turn off link?', confirmLabel: 'Turn off', danger: true }))) return;
+    setBusy(true); setError('');
+    try { await revokeShareLinkAction(boardId); setToken(null); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not turn off the link'); }
+    setBusy(false);
+  }
+
+  return (
+    <div className={styles.linkSection}>
+      <div className={styles.linkIcon}>
+        <LinkIcon size={16} />
+      </div>
+      <div className={`${styles.linkContent} ${token ? styles.linkActive : ''}`}>
+        {!isAdmin ? (
+          <span className={styles.linkTitle}>Only board admins can create a public view-only link.</span>
+        ) : token ? (
+          <>
+            <span className={styles.linkTitle} style={{ flexBasis: '100%' }}>Anyone with this link can view the board (read only, no sign-in):</span>
+            <input className="input" readOnly value={url} onFocus={(e) => e.target.select()} style={{ flex: 1, minWidth: 180, fontSize: 12 }} aria-label="Share link" />
+            <button className={styles.createLink} onClick={() => copy(url)} disabled={busy}>
+              {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy'}
+            </button>
+            <button className={styles.createLink} onClick={revoke} disabled={busy} style={{ color: '#de350b' }}>Turn off</button>
+          </>
+        ) : (
+          <>
+            <span className={styles.linkTitle}>Share a read-only view with a link</span>
+            <button className={styles.createLink} onClick={create} disabled={busy || token === undefined}>
+              {busy ? 'Creating…' : 'Create link'}
+            </button>
+          </>
+        )}
+        {error && <span style={{ color: '#de350b', fontSize: 12, flexBasis: '100%' }}>{error}</span>}
+      </div>
+    </div>
+  );
 }
 
 export default function ShareModal({ onClose }: Props) {
@@ -16,6 +90,7 @@ export default function ShareModal({ onClose }: Props) {
   const [inviteText, setInviteText] = useState('');
   const [role, setRole] = useState<'Admin' | 'Member' | 'Guest'>('Member');
   const [activeTab, setActiveTab] = useState<'members' | 'requests'>('members');
+  const isAdmin = !!activeBoard && activeBoard.members.find((m) => m.id === session?.user?.id)?.role === 'Admin';
 
   if (!activeBoard) return null;
 
@@ -80,15 +155,8 @@ export default function ShareModal({ onClose }: Props) {
             </button>
           </div>
 
-          <div className={styles.linkSection}>
-            <div className={styles.linkIcon}>
-              <LinkIcon size={16} />
-            </div>
-            <div className={styles.linkContent}>
-              <span className={styles.linkTitle}>Share this board with a link</span>
-              <button className={styles.createLink}>Create link</button>
-            </div>
-          </div>
+          <ShareLinkSection boardId={activeBoard.id} isAdmin={isAdmin} />
+
 
           <div className={styles.tabs}>
             <button

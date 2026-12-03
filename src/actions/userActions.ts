@@ -72,7 +72,7 @@ export async function updateProfileAction(input: UpdateProfileInput) {
     }
   }
 
-  const data: Record<string, any> = {};
+  const data: { name?: string; username?: string; image?: string | null } = {};
   if (name !== undefined) {
     if (typeof name !== 'string' || /[\u0000-\u001f\u007f<>]/.test(name)) throw new Error("Name contains characters that aren't allowed");
     data.name = name.trim().slice(0, 100);

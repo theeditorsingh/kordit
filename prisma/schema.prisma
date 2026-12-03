@@ -61,6 +61,9 @@ model User {
   ownedWorkspaces        Workspace[]             @relation("WorkspaceOwner")
   workspaceMemberships   WorkspaceMember[]
   workspaceInvitesSent   WorkspaceInvite[]       @relation("WorkspaceInviteSender")
+  attachments            Attachment[]
+  timeEntries            TimeEntry[]
+  apiTokens              ApiToken[]
 }
 
 model VerificationToken {
@@ -84,6 +87,8 @@ model Board {
   labelColors    Json     @default("[]") // Custom label colours saved for reuse (hex strings)
   isArchived     Boolean  @default(false)
   isFavorite     Boolean  @default(false)
+  // Secret for the read-only public link (/share/<token>); null = no link
+  shareToken     String?  @unique
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -97,6 +102,10 @@ model Board {
   automations   Automation[]
   boardLabels   BoardLabel[]
   notifications Notification[]
+  customFields  CustomField[]
+  cardRelations CardRelation[]
+  attachments   Attachment[]
+  webhooks      Webhook[]
 
   workspaceId String?
   workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
@@ -135,6 +144,12 @@ model Card {
   order       Int       @default(0)
   coverImage  String    @default("") // URL of cover image
   coverColor  String    @default("") // Solid color cover
+  startDate   DateTime? // Timeline view: when work starts (due date is when it ends)
+  // Repeat rule: "", daily, weekdays, weekly, biweekly, monthly, yearly.
+  // Completing a repeating card creates the next one.
+  recurrence  String    @default("")
+  estimateMinutes  Int  @default(0) // Time tracking: planned effort
+  timeSpentMinutes Int  @default(0) // Sum of finished TimeEntry rows (kept in step on write)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -145,13 +160,18 @@ model Card {
   column   Column @relation(fields: [columnId], references: [id], onDelete: Cascade)
 
   // JSON fields
-  labels      Json @default("[]")
-  checklist   Json @default("[]")
-  assigneeIds Json @default("[]")
+  labels       Json @default("[]")
+  checklist    Json @default("[]")
+  assigneeIds  Json @default("[]")
+  customFields Json @default("{}") // { [CustomField.id]: value }
 
   comments      Comment[]
   activities    Activity[]
   notifications Notification[]
+  attachments   Attachment[]
+  timeEntries   TimeEntry[]
+  relationsFrom CardRelation[] @relation("RelationFrom")
+  relationsTo   CardRelation[] @relation("RelationTo")
 
   @@index([boardId])
   @@index([columnId, order])
@@ -355,6 +375,114 @@ model WorkspaceInvite {
 
   @@unique([workspaceId, email])
   @@index([email, status])
+}
+
+// Per-board field definitions; values live on Card.customFields keyed by field id
+model CustomField {
+  id        String   @id @default(cuid())
+  name      String
+  type      String // text, number, date, select, checkbox
+  options   Json     @default("[]") // select: [{ id, label, color }]
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  boardId String
+  board   Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@index([boardId, order])
+}
+
+// Links between two cards on the same board. "blocks": from must finish before to.
+model CardRelation {
+  id        String   @id @default(cuid())
+  type      String // blocks, relates
+  createdAt DateTime @default(now())
+
+  fromCardId String
+  fromCard   Card   @relation("RelationFrom", fields: [fromCardId], references: [id], onDelete: Cascade)
+  toCardId   String
+  toCard     Card   @relation("RelationTo", fields: [toCardId], references: [id], onDelete: Cascade)
+
+  boardId String
+  board   Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@unique([fromCardId, toCardId, type])
+  @@index([boardId])
+  @@index([toCardId])
+}
+
+// Files on a card. Stored in Supabase Storage when configured, otherwise in `data`.
+model Attachment {
+  id          String   @id @default(cuid())
+  name        String
+  mimeType    String
+  size        Int
+  storagePath String? // Supabase Storage object path
+  data        Bytes? // Inline fallback when no object storage is configured
+  createdAt   DateTime @default(now())
+
+  cardId String
+  card   Card   @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  boardId String
+  board   Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  uploadedById String
+  uploadedBy   User   @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+
+  @@index([cardId, createdAt])
+  @@index([boardId])
+}
+
+// Time tracking. A running timer is an entry with no endedAt.
+model TimeEntry {
+  id        String    @id @default(cuid())
+  startedAt DateTime
+  endedAt   DateTime?
+  minutes   Int       @default(0) // Set when the entry ends (or for manual entries)
+  note      String    @default("")
+  createdAt DateTime  @default(now())
+
+  cardId String
+  card   Card   @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([cardId])
+  @@index([userId, endedAt])
+}
+
+// Outgoing webhooks: board events POSTed (HMAC-signed) to an https URL
+model Webhook {
+  id         String    @id @default(cuid())
+  url        String
+  secret     String
+  events     Json      @default("[]") // card.created, card.updated, card.moved, card.deleted, comment.added; [] = all
+  isActive   Boolean   @default(true)
+  lastStatus Int?
+  lastSentAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  boardId String
+  board   Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@index([boardId])
+}
+
+// Personal API tokens for the REST API (/api/v1). Only a SHA-256 hash is stored.
+model ApiToken {
+  id         String    @id @default(cuid())
+  name       String
+  tokenHash  String    @unique
+  prefix     String // First characters, shown so people can tell tokens apart
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 // Fixed-window counters for rate limiting (login, magic links, AI, invites)

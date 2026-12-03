@@ -42,7 +42,7 @@ async function chat(systemPrompt: string, userPrompt: string): Promise<string> {
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
-  if (typeof error === 'object' && error !== null && 'message' in error) return String((error as any).message);
+  if (typeof error === 'object' && error !== null && 'message' in error) return String((error as { message: unknown }).message);
   return String(error);
 }
 
@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized — please sign in' }, { status: 401 });
   }
 
-  let body: { action?: string; payload?: any };
+  let body: { action?: string; payload?: Record<string, unknown> };
   try {
     body = await req.json();
   } catch {
@@ -102,7 +102,7 @@ export async function POST(req: NextRequest) {
 
       case 'smart_due_date': {
         const cardTitle = text(payload?.cardTitle, 500);
-        const priority = PRIORITIES.includes(payload?.priority) ? payload.priority : 'medium';
+        const priority = typeof payload?.priority === 'string' && PRIORITIES.includes(payload.priority) ? payload.priority : 'medium';
         if (!cardTitle) return NextResponse.json({ error: 'cardTitle is required' }, { status: 400 });
         const system = `You are a project planning assistant. Suggest a realistic due date. Priority: urgent=1 day, high=3 days, medium=7 days, low=21 days. Respond ONLY with valid JSON: {"daysFromNow": number, "reasoning": "one short sentence"}`;
         const user = `Task: "${sanitizeUserInput(cardTitle)}"\nPriority: ${priority ?? 'medium'}`;
